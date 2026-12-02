@@ -11,7 +11,7 @@ from src.schema.trait_schema import (
     Sex,
     TraitSchema,
 )
-from src.utils.llm_client import parse_json_response
+from src.utils.llm_client import fetch_opencode_models, parse_json_response
 
 
 def test_is_configured_secret():
@@ -48,7 +48,62 @@ def test_compile_prompt_uses_grounded_clinical_and_unilateral_phrasing():
     assert "scleral icterus" in prompt
     assert "left upper eyelid" in prompt
     assert "right eye remains normally open" in prompt
-    assert "monk_5" in prompt
+    assert "viewer's right side" in prompt
+    assert "Fitzpatrick skin type IV" in prompt
+    assert "monk" not in prompt.lower()
+
+
+def test_compile_edit_prompt_references_image_0_and_missing_signs():
+    renderer = DiffusionRenderer(provider="offline", model="@cf/black-forest-labs/flux-2-klein-9b")
+    schema = TraitSchema(
+        sex=Sex.MALE,
+        age=AgeGroup.GERIATRIC,
+        skin_tone=MonkSkinTone.MONK_05,
+        signs=[
+            ClinicalSign(sign="jaundice", severity=Severity.MODERATE, region="sclera"),
+            ClinicalSign(sign="pallor", severity=Severity.MODERATE, region="lips"),
+            ClinicalSign(sign="ptosis", severity=Severity.SEVERE, region="eyelid", laterality=Laterality.LEFT),
+        ],
+    )
+    edit_prompt = renderer.compile_edit_prompt(schema, missing_signs=["jaundice", "ptosis"], skin_tone_mismatch=True)
+    assert "image 0" in edit_prompt
+    assert "scleral icterus" in edit_prompt
+    assert "right side of the image" in edit_prompt
+    assert "pallor" not in edit_prompt.lower()
+    assert "monk" not in edit_prompt.lower()
+
+
+def test_cloudflare_flux2_multipart_and_edit_image(monkeypatch, tmp_path):
+    captured = {}
+
+    def fake_post(url, files=None, headers=None, timeout=None):
+        captured["url"] = url
+        captured["files"] = files
+        encoded = base64.b64encode(b"flux2-png").decode("ascii")
+        return httpx.Response(
+            status_code=200,
+            headers={"content-type": "application/json"},
+            json={"result": {"image": encoded}, "success": True},
+            request=httpx.Request("POST", url),
+        )
+
+    monkeypatch.setattr(httpx, "post", fake_post)
+    src_img = tmp_path / "attempt1.png"
+    src_img.write_bytes(b"fake-src-png")
+
+    renderer = DiffusionRenderer(
+        account_id="acct_123",
+        api_token="tok_123",
+        model="@cf/black-forest-labs/flux-2-klein-9b",
+        provider="cloudflare",
+    )
+    assert renderer.supports_image_edit is True
+    data = renderer._call_cloudflare("edit yellow eyes", source_image_path=src_img)
+    assert data == b"flux2-png"
+    keys = [k for k, _ in captured["files"]]
+    assert "prompt" in keys
+    assert "input_image_0" in keys
+    assert "steps" not in keys
 
 
 def test_cloudflare_extract_image_bytes_json_base64():
@@ -70,3 +125,210 @@ def test_cloudflare_extract_image_bytes_raw_binary():
         content=raw,
     )
     assert DiffusionRenderer._extract_image_bytes(response) == raw
+
+
+def test_cloudflare_flux_payload_uses_steps_not_num_steps(monkeypatch):
+    captured = {}
+
+    def fake_post(url, json=None, headers=None, timeout=None):
+        captured["url"] = url
+        captured["json"] = json
+        encoded = base64.b64encode(b"png-data").decode("ascii")
+        return httpx.Response(
+            status_code=200,
+            headers={"content-type": "application/json"},
+            json={"result": {"image": encoded}, "success": True},
+            request=httpx.Request("POST", url),
+        )
+
+    monkeypatch.setattr(httpx, "post", fake_post)
+    renderer = DiffusionRenderer(
+        account_id="acct_123",
+        api_token="tok_123",
+        model="@cf/black-forest-labs/flux-1-schnell",
+        provider="cloudflare",
+    )
+    data = renderer._call_cloudflare("clinical face portrait")
+    assert data == b"png-data"
+    assert captured["json"]["steps"] == 4
+    assert "num_steps" not in captured["json"]
+
+
+def test_fetch_opencode_models_filters_chat_completions_and_free(monkeypatch):
+    from config.settings import settings
+
+    monkeypatch.setattr(settings, "opencode_api_key", "oc_sk_test_123456")
+    monkeypatch.setattr(settings, "opencode_base_url", "https://opencode.ai/inference/openai/v1")
+    monkeypatch.setattr(settings, "opencode_model", "deepseek-v4.1-flash")
+
+    sample_payload = {
+        "data": [
+            {"id": "text-embedding-3-small", "type": "embedding", "api": {"embeddings": {}}, "modalities": {"input": ["text"]}},
+            {"id": "deepseek-v4.1-flash-free", "type": "chat", "api": {"chat-completions": {}}, "modalities": {"input": ["text", "image/png"]}},
+            {"id": "gemini-4-argon", "type": "chat", "api": {"interactions": {}}, "modalities": {"input": ["text", "image/png"]}},
+            {"id": "glm-5.3", "type": "chat", "api": {"chat-completions": {}}, "modalities": {"input": ["text"]}},
+            {"id": "deepseek-v4.1-flash", "name": "DeepSeek V4.1 Flash 1017", "type": "chat", "api": {"chat-completions": {}}, "modalities": {"input": ["text", "image/png"]}},
+        ]
+    }
+
+    def fake_get(url, headers=None, timeout=None):
+        return httpx.Response(status_code=200, json=sample_payload, request=httpx.Request("GET", url))
+
+    monkeypatch.setattr(httpx, "get", fake_get)
+    models = fetch_opencode_models()
+    ids = [m["id"] for m in models]
+    assert ids == ["deepseek-v4.1-flash", "glm-5.3"]
+    assert models[0]["vision"] is True
+    assert models[1]["vision"] is False
+
+
+def test_verifier_normalizes_dict_and_string_sign_lists():
+    from src.agents.verifier import _normalize_sign_list
+
+    raw = [
+        "jaundice",
+        {"sign": "ptosis", "laterality": "left"},
+        {"id": "pallor"},
+        "",
+        None,
+    ]
+    assert _normalize_sign_list(raw) == ["jaundice", "ptosis", "pallor"]
+
+
+def test_fetch_opencode_models_includes_generate_content_models(monkeypatch):
+    from config.settings import settings
+
+    monkeypatch.setattr(settings, "opencode_api_key", "oc_sk_test_123456")
+    monkeypatch.setattr(settings, "opencode_base_url", "https://opencode.ai/inference/openai/v1")
+
+    sample_payload = {
+        "data": [
+            {
+                "id": "gemini-4-argon",
+                "name": "Gemini 4 Argon",
+                "type": "chat",
+                "api": {"generate-content": {"base_url": "https://opencode.ai/inference/google/v1beta"}},
+                "modalities": {"input": ["text", "image/png"]},
+                "capabilities": {"temperature": False},
+            }
+        ]
+    }
+    monkeypatch.setattr(
+        httpx,
+        "get",
+        lambda url, headers=None, timeout=None: httpx.Response(
+            status_code=200, json=sample_payload, request=httpx.Request("GET", url)
+        ),
+    )
+    models = fetch_opencode_models()
+    assert [m["id"] for m in models] == ["gemini-4-argon"]
+    assert models[0]["vision"] is True
+    assert models[0]["api_type"] == "generate-content"
+
+
+def test_generate_json_text_opencode_google_generate_content(monkeypatch):
+    from config.settings import settings
+    from src.utils.llm_client import generate_json_text_with_meta
+
+    monkeypatch.setattr(settings, "opencode_api_key", "oc_sk_test_123456")
+    monkeypatch.setattr(settings, "opencode_base_url", "https://opencode.ai/inference/openai/v1")
+    captured = {}
+
+    def fake_post(url, json=None, headers=None, timeout=None):
+        captured["url"] = url
+        captured["json"] = json
+        return httpx.Response(
+            status_code=200,
+            json={
+                "candidates": [
+                    {
+                        "content": {
+                            "parts": [
+                                {"text": "thinking...", "thought": True},
+                                {"text": '{"sex":"male"}'},
+                            ]
+                        }
+                    }
+                ],
+                "usageMetadata": {"promptTokenCount": 10, "candidatesTokenCount": 5, "totalTokenCount": 15},
+            },
+            request=httpx.Request("POST", url),
+        )
+
+    monkeypatch.setattr(httpx, "post", fake_post)
+    res = generate_json_text_with_meta(
+        prompt="elderly male",
+        provider="opencode",
+        model_override="gemini-4-argon",
+        temperature=0.1,
+    )
+    assert res is not None
+    assert res.data == {"sex": "male"}
+    assert res.total_tokens == 15
+    assert "gemini-4-argon:generateContent" in captured["url"]
+    assert "temperature" not in captured["json"]["generationConfig"]
+
+
+def test_opencode_nano_banana_and_grok_image_calls(monkeypatch, tmp_path):
+    calls = []
+
+    def fake_post(url, json=None, files=None, headers=None, timeout=None):
+        calls.append({"url": url, "json": json})
+        if "generateContent" in url:
+            b64 = base64.b64encode(b"banana-png").decode("ascii")
+            return httpx.Response(
+                status_code=200,
+                json={"candidates": [{"content": {"parts": [{"inlineData": {"mimeType": "image/png", "data": b64}}]}}]},
+                request=httpx.Request("POST", url),
+            )
+        b64 = base64.b64encode(b"grok-png").decode("ascii")
+        return httpx.Response(
+            status_code=200,
+            json={"data": [{"b64_json": b64}]},
+            request=httpx.Request("POST", url),
+        )
+
+    monkeypatch.setattr(httpx, "post", fake_post)
+    src = tmp_path / "src.png"
+    src.write_bytes(b"src-img")
+
+    nb = DiffusionRenderer(provider="opencode", model="gemini-nano-banana-2.1", opencode_api_key="oc_sk_123")
+    assert nb._call_opencode_image("portrait", source_image_path=src) == b"banana-png"
+    assert "gemini-nano-banana-2.1:generateContent" in calls[-1]["url"]
+    assert len(calls[-1]["json"]["contents"][0]["parts"]) == 2
+
+    gk = DiffusionRenderer(provider="opencode", model="grok-imagine-image-2.0", opencode_api_key="oc_sk_123")
+    assert gk._call_opencode_image("portrait") == b"grok-png"
+    assert calls[-1]["url"].endswith("/xai/v1/images/generations")
+    assert gk._call_opencode_image("edit", source_image_path=src) == b"grok-png"
+    assert calls[-1]["url"].endswith("/xai/v1/images/edits")
+
+
+def test_nvidia_nim_flux3_klein_generate_and_edit(monkeypatch, tmp_path):
+    calls = []
+
+    def fake_post(url, json=None, headers=None, timeout=None):
+        calls.append({"url": url, "json": json, "headers": headers})
+        b64 = base64.b64encode(b"nvidia-png").decode("ascii")
+        return httpx.Response(
+            status_code=200,
+            json={"artifacts": [{"base64": b64}]},
+            request=httpx.Request("POST", url),
+        )
+
+    monkeypatch.setattr(httpx, "post", fake_post)
+    src = tmp_path / "src.png"
+    src.write_bytes(b"src-img")
+
+    nv = DiffusionRenderer(
+        provider="nvidia",
+        model="black-forest-labs/flux-3-image-klein",
+        nvidia_api_key="nvapi-test-123",
+    )
+    assert nv.supports_image_edit is True
+    assert nv._call_nvidia("clinical portrait") == b"nvidia-png"
+    assert calls[-1]["url"].endswith("/black-forest-labs/flux-3-image-klein")
+    assert "image" not in calls[-1]["json"]
+
+    assert nv._call_nvidia("edit ptosis", source_image_path=src) == b"nvidia-png"
+    assert calls[-1]["json"]["image"][0].startswith("data:image/png;base64,")

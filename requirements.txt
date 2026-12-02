@@ -9,6 +9,10 @@ pydantic-settings>=2.2.0
 python-dotenv>=1.0.1
 rich>=13.7.1
 
+# Web UI Server
+fastapi>=0.115.0
+uvicorn>=0.32.0
+
 # Imaging & IO
 Pillow>=10.3.0
 numpy>=1.26.0

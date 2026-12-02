@@ -11,7 +11,7 @@ def test_pipeline_offline_execution(tmp_path, monkeypatch):
     (tmp_path / "arm1").mkdir()
     (tmp_path / "arm2").mkdir()
 
-    pipeline = GenerationPipeline(api_key=None)
+    pipeline = GenerationPipeline(api_key=None, offline=True)
 
     # Parse
     schema = pipeline.parse_input("adult male with pale lips and fever flush")
@@ -34,7 +34,7 @@ def test_expand_disease_does_not_mutate_original(tmp_path, monkeypatch):
     monkeypatch.setattr(settings, "arm1_dir", tmp_path / "arm1")
     monkeypatch.setattr(settings, "arm2_dir", tmp_path / "arm2")
 
-    pipeline = GenerationPipeline(api_key=None)
+    pipeline = GenerationPipeline(api_key=None, offline=True)
     schema = pipeline.parse_input("adult female with pale lips")
     original_sign_count = len(schema.signs)
 

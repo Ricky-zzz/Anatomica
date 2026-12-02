@@ -21,8 +21,10 @@ assets/flame/*.obj
 # Keep directories but not generated outputs in Git
 results/arm1/*
 results/arm2/*
+results/runs/*
 !results/arm1/.gitkeep
 !results/arm2/.gitkeep
+!results/runs/.gitkeep
 !assets/flame/.gitkeep
 
 # IDE / OS

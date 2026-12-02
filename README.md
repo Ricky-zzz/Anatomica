@@ -22,38 +22,39 @@ Natural Clinical Description (e.g., "runny nose, yellowish eyes, pale lips, fema
                                 │
                                 ▼
                   1. ParserAgent & ExpanderAgent (LLM)
-                     - OpenCode Go (deepseek-chat) / Gemini
+                     - OpenCode Inference (GLM / DeepSeek / Gemini) or Google AI Studio
                      - Outputs validated Pydantic TraitSchema
                                 │
          ┌──────────────────────┴──────────────────────┐
          ▼                                             ▼
-  [Arm 1: Diffusion Image]                      [Arm 2: Parametric 3D]
-  - Cloudflare Workers AI (FLUX.1 / SDXL)       - FLAME 2023 Open Head Model
-  - Grounded config/signs.json prompts          - Deterministic region albedo tints
-  - Monk Skin Tone Scale (1–10) injection       - Unilateral/bilateral blendshapes
+  [Arm 1: Diffusion / Image]                    [Arm 2: Parametric 3D]
+  - OpenCode (Nano Banana 2.1 / Grok)           - FLAME 2023 Open Head Model
+    NVIDIA NIM (FLUX 3 Klein) / Cloudflare      - Deterministic region albedo tints
+  - Grounded signs.json + Monk visual map       - Unilateral/bilateral blendshapes
+  - VLM-guided image-edit retry loop            - Tears (epiphora), eyebrows, hair
          │                                             │
          └──────────────────────┬──────────────────────┘
                                 ▼
-                     2. 512x512 PNG Render Output
+                     2. PNG (+ 3D GLB) Render Output
                                 │
                                 ▼
-               3. VerifierAgent (Gemini 2.5 Flash VLM)
+               3. VerifierAgent (Multimodal VLM)
                   - Per-trait checklist: present / missing / extra
                                 │
                                 ▼
-                 Output PNG + Structured Audit JSON Log
+           Output PNG/GLB + Audit JSON + Execution Log (.log)
 ```
 
 ---
 
 ## 2. Experimental Arms
 
-| Dimension | Arm 1 (Diffusion Image) | Arm 2 (Parametric 3D Model) |
+| Dimension | Arm 1 (Diffusion / Image) | Arm 2 (Parametric 3D Model) |
 |---|---|---|
-| **Underlying Engine** | Cloudflare Workers AI (`flux-1-schnell` / `sdxl`) | FLAME 2023 Open (CC-BY-4.0) |
-| **Color Signs** (jaundice, pallor, cyanosis, flushing) | Grounded `signs.json` visual prompts | Deterministic region albedo tinting (zero hallucination) |
-| **Structural / Asymmetric** (ptosis, facial droop) | Explicit unilateral contrast prompt templates | Unilateral/bilateral blendshape weights |
-| **Skin-Tone Control** | Monk Skin Tone Scale (1–10) prompt injection | Explicit Monk RGB base albedo palette |
+| **Underlying Engine** | OpenCode (`gemini-nano-banana-2.1` / `grok-imagine-image-2.0`), NVIDIA NIM (`flux-3-image-klein`), or Cloudflare (`flux-2-klein-9b`) | FLAME 2023 Open (CC-BY-4.0) |
+| **Color Signs** (jaundice, pallor, cyanosis, flushing) | Grounded `signs.json` visual prompts + VLM edit loop | Deterministic region albedo tinting (zero hallucination) |
+| **Structural / Asymmetric** (ptosis, facial droop, epiphora) | Grounded unilateral + viewer-side spatial prompts | Unilateral/bilateral blendshapes + 3D tear droplets |
+| **Skin-Tone Control** | Monk 1–10 mapped to visual Fitzpatrick descriptors | Explicit Monk RGB base albedo palette |
 | **Hardware Requirement** | Cloud API (no local GPU required) | CPU-compatible offscreen rendering (`trimesh` / `pyrender`) |
 | **Determinism** | Stochastic (seed-dependent) | 100% deterministic parameter vector |
 
@@ -63,8 +64,9 @@ Natural Clinical Description (e.g., "runny nose, yellowish eyes, pale lips, fema
 
 ```text
 anatomica/
+├── web_app.py                  # FastAPI Web Studio UI (SSE streaming + 3D GLB viewer)
 ├── main.py                     # CLI Interactive Presentation Tool
-├── requirements.txt            # Python dependencies (open-source / free tier)
+├── requirements.txt            # Python dependencies
 ├── .env.example                # Multi-provider API configuration template
 ├── .gitignore
 ├── README.md                   # Project documentation
@@ -82,20 +84,25 @@ anatomica/
 │   │   └── verifier.py         # VLM-based visual sign audit checklist
 │   ├── renderers/
 │   │   ├── base.py             # Abstract BaseRenderer definition
-│   │   ├── diffusion.py        # Arm 1: Cloudflare Workers AI FLUX/SDXL renderer
-│   │   └── parametric.py       # Arm 2: Parametric 3D FLAME pipeline
+│   │   ├── diffusion.py        # Arm 1: OpenCode / NVIDIA NIM / Cloudflare renderer
+│   │   └── parametric.py       # Arm 2: Parametric 3D FLAME pipeline (PNG + GLB)
 │   ├── pipeline/
 │   │   └── orchestrator.py     # Fixed comparative workflow coordinator
+│   ├── web/
+│   │   └── index.html          # Anatomica Web Studio frontend
 │   └── utils/
-│       ├── llm_client.py       # OpenCode Go & Gemini LLM/VLM client adapter
-│       ├── audit.py            # Audit trail JSON logger
+│       ├── llm_client.py       # OpenCode (OpenAI + Google generateContent) & Gemini client
+│       ├── audit.py            # Audit trail JSON & plain-text .log writer
+│       ├── run_store.py        # Run history, insights, and CSV/JSON export
 │       ├── image_io.py         # Image helper functions
 │       └── naming.py           # Standardized slug and timestamp generator
 │
 ├── thesis/                     # Thesis drafts (Chapters 1–3) & DOCX compiler
 ├── results/
-│   ├── arm1/                   # Generated PNGs and audit JSONs for Arm 1
-│   └── arm2/                   # Generated PNGs and audit JSONs for Arm 2
+│   ├── arm1/                   # Generated PNGs (incl. *_attempt1.png) & audit JSONs for Arm 1
+│   ├── arm2/                   # Generated PNGs, 3D .glb meshes, and audit JSONs for Arm 2
+│   ├── runs/                   # Unified comparison run records (run_*.json)
+│   └── logs/                   # Human-readable debug trace logs (run_*.log)
 ├── assets/
 │   └── flame/                  # FLAME 2023 Open model weights directory
 └── tests/                      # Automated pytest suite
@@ -147,58 +154,54 @@ copy .env.example .env
 cp .env.example .env
 ```
 
-Edit `.env` to configure your providers (see [.env.example](.env.example) for all options):
+Edit `.env` to configure your providers (see [.env.example](.env.example) for the complete template):
 
-```env
-# Provider Selection
-LLM_PROVIDER=opencode
-VLM_PROVIDER=gemini
-IMAGE_PROVIDER=cloudflare
+### Switching Providers in `.env`
 
-# 1. OpenCode Go (Parser & Expander LLM)
-OPENCODE_API_KEY=your_opencode_go_api_key_here
-OPENCODE_BASE_URL=https://opencode.ai/zen/go/v1
-OPENCODE_MODEL=deepseek-chat
+- **LLM & VLM Agents (`LLM_PROVIDER` / `VLM_PROVIDER`):**
+  - `opencode` (default): uses `OPENCODE_API_KEY` and supports both OpenAI-compatible models (`glm-5.3-flash`, `deepseek-v4.1-flash`, `kimi-k3.1-pro`) and Google `generate-content` models (`gemini-4-argon`, `gemini-3.8-flash`).
+  - `gemini`: uses `GEMINI_API_KEY` directly via Google AI Studio.
+  - `offline`: heuristic parser + stub verification (no API keys required).
+- **Arm 1 Image Generation (`IMAGE_PROVIDER`):**
+  - `opencode` (default): uses `OPENCODE_IMAGE_MODEL` (`gemini-nano-banana-2.1`, or swap to `grok-imagine-image-2.0`).
+  - `nvidia`: uses `NVIDIA_API_KEY` (`nvapi-...` from `build.nvidia.com`) and `NVIDIA_IMAGE_MODEL` (`black-forest-labs/flux-3-image-klein`).
+  - `cloudflare`: uses `CLOUDFLARE_ACCOUNT_ID` + `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_IMAGE_MODEL` (`@cf/black-forest-labs/flux-2-klein-9b`, `flux-2-dev`, `lucid-origin`, or `flux-1-schnell`).
+  - `offline`: annotated placeholder PNGs.
+- **Tuning variables:**
+  - `LLM_TEMPERATURE=0.1`: keeps JSON extraction and VLM checklist evaluation deterministic (automatically omitted for models like `gemini-4-argon` that disallow temperature).
+  - `MAX_EDIT_LOOPS=1`: max VLM-guided image-edit retry attempts when Arm 1 misses a sign or skin tone.
 
-# 2. Google AI Studio Free Tier (VLM Verifier)
-GEMINI_API_KEY=your_gemini_api_key_here
-GEMINI_MODEL=gemini-2.5-flash
-
-# 3. Cloudflare Workers AI Free Tier (Arm 1 Diffusion: FLUX.1 Schnell / SDXL)
-CLOUDFLARE_ACCOUNT_ID=your_cloudflare_account_id_here
-CLOUDFLARE_API_TOKEN=your_cloudflare_api_token_here
-CLOUDFLARE_IMAGE_MODEL=@cf/black-forest-labs/flux-1-schnell
-```
-
-> **Note:** If API keys are omitted or providers are set to `offline`, Anatomica runs in **offline demonstration mode** using heuristic clinical parsing, annotated placeholder/schematic canvases, and stubbed VLM verification.
+> **Note:** Restart `web_app.py` whenever you edit `.env`. If API keys are omitted or providers are set to `offline`, Anatomica runs in **offline demonstration mode**.
 
 ---
 
-## 6. Running the Interactive Demo
+## 6. Running Anatomica
 
-Launch the interactive CLI:
+### Option A: Web Studio UI (Recommended)
+
+```bash
+python web_app.py
+```
+
+Then open [http://127.0.0.1:8000](http://127.0.0.1:8000) in your browser:
+1. Choose **Mode** (`Both image and 3D`, `Image`, or `3D model`) and **LLM/VLM Model** (`GLM-5.3-Flash`, `Gemini 4 Argon`, etc.).
+2. Click a preset or type a clinical prompt (e.g. `adult female with right facial droop and epiphora on the right eye, monk_4`) and submit.
+3. Rotate the live 3D FLAME bust directly in the browser, compare metrics, or ask follow-up edits in the bottom chat bar.
+
+### Option B: Interactive CLI
 
 ```bash
 python main.py
 ```
 
-### Demonstration Walkthrough
+1. **Input:** Enter a clinical patient description (e.g. `adult female patient with pale lips, yellow eyes, and runny nose`).
+2. **Modality Selection:** Choose `0` for **Arm 1 (Image)** or `1` for **Arm 2 (Parametric 3D)**.
 
-1. **Input:** Enter a clinical patient description:
-   ```text
-   > adult female patient with pale lips, yellow eyes, and runny nose
-   ```
-2. **Clinical Parsing:** Anatomica extracts demographics and maps signs to `TraitSchema`:
-   - *Sex:* Female
-   - *Age:* Adult
-   - *Skin Tone:* Monk Scale 4 (`monk_4`)
-   - *Signs:* Jaundice (sclera), Pallor (lips), Rhinorrhea (nose)
-3. **Modality Selection:** Choose the experimental arm:
-   - `0` for **Arm 1 — Diffusion Image (Cloudflare Workers AI: FLUX / SDXL)**
-   - `1` for **Arm 2 — Parametric 3D Head Model (FLAME Offscreen Render)**
-4. **Output:**
-   - The generated 512×512 PNG is saved to `results/arm1/` or `results/arm2/`.
-   - A paired `.json` audit log recording schema, provider metadata, latency, and VLM checklist results is written alongside the image.
+### Generated Outputs & Logs
+
+- **Arm 1 outputs:** `results/arm1/*.png` (plus `*_attempt1.png` if edited) and `results/arm1/*.json`.
+- **Arm 2 outputs:** `results/arm2/*.png`, interactive 3D `results/arm2/*.glb`, and `results/arm2/*.json`.
+- **Unified runs & debug logs:** `results/runs/run_*.json` and plain-text traces in `results/logs/run_*.log`.
 
 ---
 

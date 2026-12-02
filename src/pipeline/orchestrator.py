@@ -1,7 +1,11 @@
 from datetime import datetime
 import logging
 from pathlib import Path
-from typing import Any, Dict, Optional
+import re
+import shutil
+import time
+from typing import Any, Dict, Generator, List, Optional
+import uuid
 from config.settings import settings
 from src.agents.expander import ExpanderAgent
 from src.agents.parser import ParserAgent
@@ -9,10 +13,73 @@ from src.agents.verifier import VerifierAgent
 from src.renderers.diffusion import DiffusionRenderer
 from src.renderers.parametric import ParametricRenderer
 from src.schema.trait_schema import TraitSchema
-from src.utils.audit import save_audit_log
+from src.utils.audit import save_audit_log, save_run_log
 from src.utils.naming import generate_result_filename
+from src.utils.run_store import save_run
 
 logger = logging.getLogger(__name__)
+
+
+def _to_web_path(path: Optional[Path]) -> Optional[str]:
+    if path is None:
+        return None
+    try:
+        rel = path.resolve().relative_to(settings.results_dir.resolve())
+        return f"/results/{rel.as_posix()}"
+    except Exception:
+        return str(path)
+
+
+def _classify_category(schema: TraitSchema) -> str:
+    if schema.source == "disease_expanded":
+        return "Disease-Only"
+    asymmetric_ids = {"ptosis", "facial_droop", "epiphora"}
+    color_ids = {"jaundice", "pallor", "cyanosis", "flushing"}
+    if any(s.sign in asymmetric_ids or (s.laterality and s.laterality.value in ("left", "right")) for s in schema.signs):
+        return "Asymmetric"
+    if any(s.sign in color_ids for s in schema.signs):
+        return "Color"
+    return "Symmetric"
+
+
+def _compute_recall(schema: TraitSchema, verification: Dict[str, Any]) -> Dict[str, Any]:
+    expected = [s.sign for s in schema.signs]
+    present = set(verification.get("present_signs") or [])
+    missing = list(verification.get("missing_signs") or [])
+    extra = list(verification.get("extra_signs") or [])
+
+    if not expected:
+        return {
+            "accuracy_passed": len(extra) == 0,
+            "recall_rate": 1.0 if len(extra) == 0 else 0.5,
+            "recall_label": "Baseline OK" if len(extra) == 0 else f"{len(extra)} extra",
+        }
+
+    matched = sum(1 for s in expected if s in present and s not in missing)
+    recall_rate = matched / len(expected)
+    passed = len(missing) == 0 and matched == len(expected)
+    return {
+        "accuracy_passed": passed,
+        "recall_rate": round(recall_rate, 3),
+        "recall_label": f"Passed ({matched}/{len(expected)})" if passed else f"Partial ({matched}/{len(expected)})",
+    }
+
+
+def _has_skin_tone_mismatch(schema: TraitSchema, verification: Dict[str, Any], threshold: int = 2) -> bool:
+    """Return True when VLM-evaluated Monk tier diverges from expected tier by >= threshold."""
+    exp_m = re.search(r"monk_?(10|[1-9])", schema.skin_tone.value.lower())
+    eval_raw = str(verification.get("skin_tone_evaluated") or "").lower()
+    ev_m = re.search(r"monk_?(10|[1-9])", eval_raw)
+    if not exp_m or not ev_m:
+        return False
+    return abs(int(exp_m.group(1)) - int(ev_m.group(1))) >= threshold
+
+
+def _make_short_title(prompt: str, schema: TraitSchema) -> str:
+    cleaned = " ".join((prompt or "").strip().split())
+    if len(cleaned) <= 44:
+        return cleaned.capitalize() if cleaned else "Patient Case"
+    return cleaned[:41].rstrip() + "..."
 
 
 class GenerationPipeline:
@@ -36,14 +103,13 @@ class GenerationPipeline:
     def expand_disease(self, schema: TraitSchema, disease_name: str) -> TraitSchema:
         """Optional Step: Propose signs for disease-only inputs (with faculty confirmation)."""
         proposed = self.expander.expand(disease_name)
-        # Return a new copy — never mutate the original schema in-place
         return schema.model_copy(
             update={"signs": schema.signs + proposed, "source": "disease_expanded"}
         )
 
     def execute_arm(self, schema: TraitSchema, arm_choice: int) -> Dict[str, Any]:
         """
-        Runs generation through selected arm:
+        Runs generation through selected arm (CLI & test-compatible entrypoint):
           0 -> Arm 1: Diffusion PNG
           1 -> Arm 2: Parametric 3D Head
         """
@@ -63,13 +129,9 @@ class GenerationPipeline:
         image_path = target_dir / base_name
         json_path = target_dir / base_name.replace(".png", ".json")
 
-        # Step 2: Render
         render_result = renderer.render(schema, image_path)
-
-        # Step 3: Verify (VLM per-trait evaluation checklist)
         verification_report = self.verifier.verify(image_path, schema)
 
-        # Step 4: Audit trail compilation
         audit_payload = {
             "timestamp": datetime.now().isoformat(),
             "arm": arm_name,
@@ -92,3 +154,466 @@ class GenerationPipeline:
             "latency_ms": render_result.generation_time_ms,
             "verification": verification_report,
         }
+
+    def execute_run_stream(
+        self,
+        prompt: str,
+        mode: str = "compare",
+        model_override: Optional[str] = None,
+        temperature: Optional[float] = None,
+        base_schema: Optional[TraitSchema] = None,
+        followup_instruction: Optional[str] = None,
+        image_model_override: Optional[str] = None,
+    ) -> Generator[Dict[str, Any], None, None]:
+        """
+        Execute Compare / Arm 1 / Arm 2 with real-time step telemetry for Web GUI SSE streaming.
+        Holds the parsed TraitSchema, model, and temperature constant across both arms.
+        """
+        run_id = f"run_{datetime.now().strftime('%Y%m%d_%H%M%S')}_{uuid.uuid4().hex[:6]}"
+        active_model = model_override or settings.opencode_model
+        active_temp = settings.llm_temperature if temperature is None else temperature
+        selected_arms = ["arm1", "arm2"] if mode == "compare" else ([mode] if mode in ("arm1", "arm2") else ["arm1", "arm2"])
+
+        yield {
+            "type": "run_start",
+            "run_id": run_id,
+            "mode": mode,
+            "prompt": prompt,
+            "model": active_model,
+            "temperature": active_temp,
+            "selected_arms": selected_arms,
+        }
+
+        # --- Shared Stage 1: Parse (or Refine existing schema) ---
+        if base_schema is not None and followup_instruction:
+            for arm_key in selected_arms:
+                yield {"type": "step_update", "arm": arm_key, "step": "parse", "status": "running", "detail": "Updating TraitSchema from chat context"}
+            schema, parse_meta = self.parser.refine_with_meta(
+                base_schema, followup_instruction, model_override=active_model, temperature=active_temp
+            )
+            parse_detail = f"Updated {len(schema.signs)} signs ({schema.age.value} {schema.sex.value}, {schema.skin_tone.value})"
+        else:
+            for arm_key in selected_arms:
+                yield {"type": "step_update", "arm": arm_key, "step": "parse", "status": "running", "detail": "Extracting TraitSchema JSON"}
+            schema, parse_meta = self.parser.parse_with_meta(
+                prompt, model_override=active_model, temperature=active_temp
+            )
+            parse_detail = f"Extracted {len(schema.signs)} traits ({schema.age.value} {schema.sex.value}, {schema.skin_tone.value})"
+
+        parse_step_info = {
+            "id": "parse",
+            "label": "Parse",
+            "status": "done",
+            "detail": parse_detail,
+            "duration_ms": round(parse_meta["duration_ms"], 1),
+            "tokens": int(parse_meta.get("total_tokens", 0)),
+            "schema_first_try": bool(parse_meta.get("schema_first_try", True)),
+        }
+        for arm_key in selected_arms:
+            yield {"type": "step_update", "arm": arm_key, **parse_step_info}
+
+        # --- Shared Stage 2: Disease Expansion (only if no explicit facial signs detected) ---
+        expand_meta: Dict[str, Any] = {"duration_ms": 0.0, "total_tokens": 0, "schema_first_try": True}
+        if not schema.signs:
+            for arm_key in selected_arms:
+                yield {"type": "step_update", "arm": arm_key, "step": "expand", "status": "running", "detail": "Expanding condition to visible signs"}
+            proposed, expand_meta = self.expander.expand_with_meta(
+                prompt, model_override=active_model, temperature=active_temp
+            )
+            schema = schema.model_copy(update={"signs": proposed, "source": "disease_expanded"})
+            expand_detail = f"Expanded {len(proposed)} visible signs"
+        else:
+            expand_detail = "Direct signs provided (0ms)"
+
+        expand_step_info = {
+            "id": "expand",
+            "label": "Expand",
+            "status": "done",
+            "detail": expand_detail,
+            "duration_ms": round(expand_meta["duration_ms"], 1),
+            "tokens": int(expand_meta.get("total_tokens", 0)),
+            "schema_first_try": bool(expand_meta.get("schema_first_try", True)),
+        }
+        for arm_key in selected_arms:
+            yield {"type": "step_update", "arm": arm_key, **expand_step_info}
+
+        agent_traces = {
+            "parse": {
+                "provider": parse_meta.get("provider"),
+                "model": parse_meta.get("model"),
+                "duration_ms": round(parse_meta.get("duration_ms", 0.0), 1),
+                "total_tokens": int(parse_meta.get("total_tokens", 0)),
+                "schema_first_try": bool(parse_meta.get("schema_first_try", True)),
+                "error": parse_meta.get("error"),
+                "raw_text": parse_meta.get("raw_text", ""),
+            },
+            "expand": {
+                "provider": expand_meta.get("provider", "skipped"),
+                "model": expand_meta.get("model", "skipped"),
+                "duration_ms": round(expand_meta.get("duration_ms", 0.0), 1),
+                "total_tokens": int(expand_meta.get("total_tokens", 0)),
+                "schema_first_try": bool(expand_meta.get("schema_first_try", True)),
+                "error": expand_meta.get("error"),
+                "raw_text": expand_meta.get("raw_text", ""),
+            },
+        }
+
+        arm_results: Dict[str, Any] = {}
+
+        # --- Arm 1: Diffusion PNG ---
+        if "arm1" in selected_arms:
+            if (
+                image_model_override
+                and (
+                    image_model_override != self.diffusion_renderer.model
+                )
+            ):
+                base_prov = self.diffusion_renderer.provider
+                if base_prov == "offline":
+                    override_prov = "offline"
+                elif image_model_override.startswith("@cf/"):
+                    override_prov = "cloudflare"
+                elif image_model_override.startswith("black-forest-labs/"):
+                    override_prov = "nvidia"
+                elif any(k in image_model_override.lower() for k in ("nano-banana", "grok", "gpt-image", "gemini")):
+                    override_prov = "opencode"
+                else:
+                    override_prov = base_prov
+                active_diffusion = DiffusionRenderer(
+                    provider=override_prov,
+                    account_id=self.diffusion_renderer.account_id,
+                    api_token=self.diffusion_renderer.api_token,
+                    opencode_api_key=self.diffusion_renderer.opencode_api_key,
+                    nvidia_api_key=self.diffusion_renderer.nvidia_api_key,
+                    model=image_model_override,
+                )
+            else:
+                active_diffusion = self.diffusion_renderer
+            arm1_steps: List[Dict[str, Any]] = [dict(parse_step_info), dict(expand_step_info)]
+            t_compile = time.perf_counter()
+            yield {"type": "step_update", "arm": "arm1", "id": "compile", "label": "Compile Prompt", "status": "running", "detail": "Grounding signs from signs.json"}
+            compiled_prompt = active_diffusion.compile_prompt(schema)
+            compile_ms = (time.perf_counter() - t_compile) * 1000.0
+            compile_step = {
+                "id": "compile",
+                "label": "Compile Prompt",
+                "status": "done",
+                "detail": f"Grounded {len(schema.signs)} signs ({len(compiled_prompt)} chars)",
+                "duration_ms": round(compile_ms, 1),
+                "tokens": 0,
+            }
+            arm1_steps.append(compile_step)
+            yield {"type": "step_update", "arm": "arm1", **compile_step}
+
+            base_name = generate_result_filename(schema.raw_input or prompt, ext="png")
+            image_path = settings.arm1_dir / base_name
+            json_path = settings.arm1_dir / base_name.replace(".png", ".json")
+
+            yield {"type": "step_update", "arm": "arm1", "id": "render", "label": "Diffusion Render", "status": "running", "detail": f"Generating via {active_diffusion.model}"}
+            render_res = active_diffusion.render(schema, image_path)
+            latest_render_res = render_res
+            is_mock = bool(render_res.metadata.get("is_mock"))
+            w = render_res.metadata.get("width", "?")
+            h = render_res.metadata.get("height", "?")
+            render_detail = (
+                f"{'Offline mock' if is_mock else active_diffusion.model} • {w}×{h} PNG"
+                if render_res.error is None
+                else f"Fallback mock ({render_res.error[:60]})"
+            )
+            render_step = {
+                "id": "render",
+                "label": "Diffusion Render",
+                "status": "done",
+                "detail": render_detail,
+                "duration_ms": round(render_res.generation_time_ms, 1),
+                "tokens": 0,
+            }
+            arm1_steps.append(render_step)
+            yield {"type": "step_update", "arm": "arm1", **render_step}
+
+            # Verify + optional self-correction loop
+            yield {"type": "step_update", "arm": "arm1", "id": "verify", "label": "VLM Verify", "status": "running", "detail": "Checking generated PNG against schema"}
+            ver_report, ver_meta = self.verifier.verify_with_meta(
+                image_path, schema, model_override=active_model, temperature=active_temp
+            )
+            recall = _compute_recall(schema, ver_report)
+            fixes_count = 0
+            attempt_history: List[Dict[str, Any]] = [
+                {
+                    "attempt": 1,
+                    "mode": render_res.metadata.get("mode", "text_to_image"),
+                    "model": render_res.metadata.get("model"),
+                    "prompt": render_res.metadata.get("prompt"),
+                    "image_file": image_path.name,
+                    "image_url": _to_web_path(image_path),
+                    "render_ms": round(render_res.generation_time_ms, 1),
+                    "error": render_res.error,
+                    "verification": ver_report,
+                    "recall_label": recall["recall_label"],
+                    "verify_raw_text": ver_meta.get("raw_text", ""),
+                }
+            ]
+
+            missing = list(ver_report.get("missing_signs") or [])
+            skin_mismatch = _has_skin_tone_mismatch(schema, ver_report)
+            if (missing or skin_mismatch) and settings.max_edit_loops > 0 and not is_mock and render_res.error is None:
+                for loop_idx in range(settings.max_edit_loops):
+                    fixes_count += 1
+                    preserved_path = image_path.with_name(f"{image_path.stem}_attempt{loop_idx + 1}.png")
+                    if image_path.exists():
+                        shutil.copy2(image_path, preserved_path)
+                        attempt_history[-1]["image_file"] = preserved_path.name
+                        attempt_history[-1]["image_url"] = _to_web_path(preserved_path)
+
+                    fix_reasons = list(missing) + (["skin_tone"] if skin_mismatch else [])
+                    action_verb = "Editing" if active_diffusion.supports_image_edit else "Retrying"
+                    yield {
+                        "type": "step_update",
+                        "arm": "arm1",
+                        "id": "verify",
+                        "status": "running",
+                        "detail": f"{action_verb} #{loop_idx + 1} for: {', '.join(fix_reasons)}",
+                    }
+                    render_res_retry = active_diffusion.render(
+                        schema,
+                        image_path,
+                        missing_signs=missing,
+                        source_image_path=preserved_path if preserved_path.exists() else None,
+                        skin_tone_mismatch=skin_mismatch,
+                    )
+                    latest_render_res = render_res_retry
+                    render_step["duration_ms"] = round(render_step["duration_ms"] + render_res_retry.generation_time_ms, 1)
+                    ver_report_2, ver_meta_2 = self.verifier.verify_with_meta(
+                        image_path, schema, model_override=active_model, temperature=active_temp
+                    )
+                    ver_meta["duration_ms"] += ver_meta_2["duration_ms"]
+                    ver_meta["total_tokens"] += ver_meta_2["total_tokens"]
+                    ver_meta["raw_text"] = ver_meta_2.get("raw_text", "")
+                    ver_report = ver_report_2
+                    recall = _compute_recall(schema, ver_report)
+                    missing = list(ver_report.get("missing_signs") or [])
+                    skin_mismatch = _has_skin_tone_mismatch(schema, ver_report)
+                    attempt_history.append(
+                        {
+                            "attempt": loop_idx + 2,
+                            "mode": render_res_retry.metadata.get("mode", "text_to_image"),
+                            "model": render_res_retry.metadata.get("model"),
+                            "prompt": render_res_retry.metadata.get("prompt"),
+                            "image_file": image_path.name,
+                            "image_url": _to_web_path(image_path),
+                            "render_ms": round(render_res_retry.generation_time_ms, 1),
+                            "error": render_res_retry.error,
+                            "verification": ver_report,
+                            "recall_label": recall["recall_label"],
+                            "verify_raw_text": ver_meta_2.get("raw_text", ""),
+                        }
+                    )
+                    if not missing and not skin_mismatch:
+                        break
+
+            verify_step = {
+                "id": "verify",
+                "label": "VLM Verify",
+                "status": "done",
+                "detail": f"{recall['recall_label']} • {fixes_count} fixes",
+                "duration_ms": round(ver_meta["duration_ms"], 1),
+                "tokens": int(ver_meta.get("total_tokens", 0)),
+            }
+            arm1_steps.append(verify_step)
+            yield {"type": "step_update", "arm": "arm1", **verify_step}
+
+            total_ms = sum(s["duration_ms"] for s in arm1_steps)
+            total_tokens = sum(s["tokens"] for s in arm1_steps)
+            schema_first_try = bool(parse_meta.get("schema_first_try", True)) and bool(expand_meta.get("schema_first_try", True))
+            final_error = latest_render_res.error
+            final_is_mock = bool(latest_render_res.metadata.get("is_mock"))
+
+            save_audit_log(
+                json_path,
+                {
+                    "timestamp": datetime.now().isoformat(),
+                    "run_id": run_id,
+                    "arm": "arm1_diffusion",
+                    "input_text": schema.raw_input,
+                    "schema": schema.model_dump(),
+                    "agent_traces": agent_traces,
+                    "render_metadata": latest_render_res.metadata,
+                    "attempt_history": attempt_history,
+                    "steps": arm1_steps,
+                    "latency_ms": total_ms,
+                    "verification": ver_report,
+                    "verify_raw_text": ver_meta.get("raw_text", ""),
+                    "image_file": image_path.name,
+                    "status": "success" if final_error is None else "fallback",
+                    "error": final_error,
+                },
+            )
+
+            arm_results["arm1"] = {
+                "arm": "arm1",
+                "title": "Diffusion Image",
+                "status": "success" if final_error is None else "fallback",
+                "is_mock": final_is_mock,
+                "error": final_error,
+                "image_url": _to_web_path(image_path),
+                "glb_url": None,
+                "json_url": _to_web_path(json_path),
+                "steps": arm1_steps,
+                "verification": ver_report,
+                "verify_raw_text": ver_meta.get("raw_text", ""),
+                "render_metadata": latest_render_res.metadata,
+                "attempt_history": attempt_history,
+                "metrics": {
+                    "time_s": round(total_ms / 1000.0, 2),
+                    "tokens": total_tokens,
+                    "schema_first_try": schema_first_try,
+                    "accuracy_passed": recall["accuracy_passed"],
+                    "recall_rate": recall["recall_rate"],
+                    "recall_label": recall["recall_label"],
+                    "fixes_before_render": fixes_count,
+                },
+            }
+            yield {"type": "arm_complete", "arm": "arm1", "data": arm_results["arm1"]}
+
+        # --- Arm 2: Parametric 3D ---
+        if "arm2" in selected_arms:
+            arm2_steps: List[Dict[str, Any]] = [dict(parse_step_info), dict(expand_step_info)]
+            t_map = time.perf_counter()
+            yield {"type": "step_update", "arm": "arm2", "id": "map", "label": "Map Parameters", "status": "running", "detail": "Computing deterministic albedo & blendshapes"}
+            mapped_params = self.parametric_renderer.map_schema_to_parameters(schema)
+            map_ms = (time.perf_counter() - t_map) * 1000.0
+            active_w = [k for k, v in mapped_params["blendshape_weights"].items() if v > 0]
+            active_t = [k for k, v in mapped_params["material_tints"].items() if v > 0]
+            map_step = {
+                "id": "map",
+                "label": "Map Parameters",
+                "status": "done",
+                "detail": f"{schema.skin_tone.value} • {len(active_w)} shapes, {len(active_t)} tints",
+                "duration_ms": round(map_ms, 1),
+                "tokens": 0,
+            }
+            arm2_steps.append(map_step)
+            yield {"type": "step_update", "arm": "arm2", **map_step}
+
+            base_name = generate_result_filename(schema.raw_input or prompt, ext="png")
+            image_path = settings.arm2_dir / base_name
+            json_path = settings.arm2_dir / base_name.replace(".png", ".json")
+
+            yield {"type": "step_update", "arm": "arm2", "id": "render", "label": "3D Mesh & Render", "status": "running", "detail": "Building 3D mesh (.glb) & frontal PNG"}
+            render_res = self.parametric_renderer.render(schema, image_path)
+            glb_path_str = render_res.metadata.get("glb_path")
+            glb_path = Path(glb_path_str) if glb_path_str else None
+            render_step = {
+                "id": "render",
+                "label": "3D Mesh & Render",
+                "status": "done",
+                "detail": f"{'FLAME 2023' if render_res.metadata.get('is_flame_native') else 'Anatomical 3D GLB + PNG'}",
+                "duration_ms": round(render_res.generation_time_ms, 1),
+                "tokens": 0,
+            }
+            arm2_steps.append(render_step)
+            yield {"type": "step_update", "arm": "arm2", **render_step}
+
+            yield {"type": "step_update", "arm": "arm2", "id": "verify", "label": "VLM Verify", "status": "running", "detail": "Checking frontal 3D PNG against schema"}
+            ver_report, ver_meta = self.verifier.verify_with_meta(
+                image_path, schema, model_override=active_model, temperature=active_temp
+            )
+            recall = _compute_recall(schema, ver_report)
+            verify_step = {
+                "id": "verify",
+                "label": "VLM Verify",
+                "status": "done",
+                "detail": f"{recall['recall_label']} • 0 fixes (deterministic)",
+                "duration_ms": round(ver_meta["duration_ms"], 1),
+                "tokens": int(ver_meta.get("total_tokens", 0)),
+            }
+            arm2_steps.append(verify_step)
+            yield {"type": "step_update", "arm": "arm2", **verify_step}
+
+            total_ms = sum(s["duration_ms"] for s in arm2_steps)
+            total_tokens = sum(s["tokens"] for s in arm2_steps)
+            schema_first_try = bool(parse_meta.get("schema_first_try", True)) and bool(expand_meta.get("schema_first_try", True))
+
+            save_audit_log(
+                json_path,
+                {
+                    "timestamp": datetime.now().isoformat(),
+                    "run_id": run_id,
+                    "arm": "arm2_parametric",
+                    "input_text": schema.raw_input,
+                    "schema": schema.model_dump(),
+                    "agent_traces": agent_traces,
+                    "render_metadata": render_res.metadata,
+                    "steps": arm2_steps,
+                    "latency_ms": total_ms,
+                    "verification": ver_report,
+                    "verify_raw_text": ver_meta.get("raw_text", ""),
+                    "image_file": image_path.name,
+                    "glb_file": glb_path.name if glb_path else None,
+                    "status": "success" if render_res.error is None else "fallback",
+                    "error": render_res.error,
+                },
+            )
+
+            arm_results["arm2"] = {
+                "arm": "arm2",
+                "title": "Parametric 3D",
+                "status": "success" if render_res.error is None else "fallback",
+                "is_mock": bool(render_res.metadata.get("is_schematic")),
+                "error": render_res.error,
+                "image_url": _to_web_path(image_path),
+                "glb_url": _to_web_path(glb_path),
+                "json_url": _to_web_path(json_path),
+                "steps": arm2_steps,
+                "verification": ver_report,
+                "verify_raw_text": ver_meta.get("raw_text", ""),
+                "render_metadata": render_res.metadata,
+                "metrics": {
+                    "time_s": round(total_ms / 1000.0, 2),
+                    "tokens": total_tokens,
+                    "schema_first_try": schema_first_try,
+                    "accuracy_passed": recall["accuracy_passed"],
+                    "recall_rate": recall["recall_rate"],
+                    "recall_label": recall["recall_label"],
+                    "fixes_before_render": 0,
+                },
+            }
+            yield {"type": "arm_complete", "arm": "arm2", "data": arm_results["arm2"]}
+
+        summary_text = self._build_comparison_summary(schema, arm_results)
+        log_path = settings.logs_dir / f"{run_id}.log"
+        run_record = {
+            "run_id": run_id,
+            "created_at": datetime.now().isoformat(),
+            "title": _make_short_title(prompt, schema),
+            "prompt": prompt,
+            "mode": mode,
+            "category": _classify_category(schema),
+            "model": active_model,
+            "temperature": active_temp,
+            "schema": schema.model_dump(),
+            "agent_traces": agent_traces,
+            "arms": arm_results,
+            "summary_text": summary_text,
+            "log_url": _to_web_path(log_path),
+        }
+        save_run_log(log_path, run_record)
+        save_run(run_record)
+        yield {"type": "run_complete", "run": run_record}
+
+    @staticmethod
+    def _build_comparison_summary(schema: TraitSchema, arms: Dict[str, Any]) -> str:
+        if "arm1" in arms and "arm2" in arms:
+            m1 = arms["arm1"]["metrics"]
+            m2 = arms["arm2"]["metrics"]
+            diff = round(abs(m1["time_s"] - m2["time_s"]), 2)
+            faster = "Arm 2 (Parametric 3D)" if m2["time_s"] <= m1["time_s"] else "Arm 1 (Diffusion)"
+            asym = [s.sign for s in schema.signs if s.laterality and s.laterality.value in ("left", "right")]
+            asym_note = f" Unilateral traits ({', '.join(asym)}) are encoded deterministically in Arm 2." if asym else ""
+            return (
+                f"{faster} finished {diff}s faster under identical OpenCode parsing ({len(schema.signs)} signs). "
+                f"Arm 1 scored {m1['recall_label']} ({m1['fixes_before_render']} fixes) vs Arm 2 {m2['recall_label']} (0 fixes).{asym_note}"
+            )
+        only_arm = next(iter(arms.values()))
+        m = only_arm["metrics"]
+        return f"{only_arm['title']} completed in {m['time_s']}s using {m['tokens']} tokens ({m['recall_label']})."

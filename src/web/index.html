@@ -1,0 +1,1206 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Anatomica - Patient Visualization</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.4/dist/chart.umd.min.js"></script>
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://cdn.jsdelivr.net/npm/three@0.169.0/build/three.module.js",
+        "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.169.0/examples/jsm/"
+      }
+    }
+  </script>
+  <style>
+    body { font-family: system-ui, -apple-system, "Segoe UI", sans-serif; }
+    .spinner {
+      width: 14px; height: 14px;
+      border: 2px solid #bbf7d0; border-top-color: #15803d;
+      border-radius: 50%; animation: spin 0.7s linear infinite; display: inline-block;
+    }
+    @keyframes spin { to { transform: rotate(360deg); } }
+    .viewer-canvas { width: 100%; height: 290px; display: block; border-radius: 12px; cursor: grab; }
+    .viewer-canvas:active { cursor: grabbing; }
+  </style>
+</head>
+<body class="bg-white text-slate-900 h-screen overflow-hidden flex">
+
+  <!-- Left Sidebar -->
+  <aside id="sidebar" class="w-64 shrink-0 bg-emerald-50/40 border-r border-emerald-100 flex flex-col justify-between transition-all duration-200">
+    <div class="p-3.5 space-y-4 overflow-y-auto flex-1">
+      <!-- Brand -->
+      <div class="flex items-center px-1.5 pt-1">
+        <div class="flex items-center gap-2.5">
+          <div class="w-8 h-8 rounded-lg bg-emerald-700 text-white flex items-center justify-center text-sm font-bold">
+            A
+          </div>
+          <div>
+            <div class="font-semibold text-sm leading-tight text-slate-900">Anatomica</div>
+            <div class="text-[11px] text-slate-500">Chansey Face Lab</div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Primary Nav -->
+      <nav class="space-y-0.5 text-[13.5px]">
+        <button onclick="showView('composer')" id="nav-composer" class="nav-btn w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-slate-700 hover:bg-emerald-100/60 font-medium">
+          <span>+</span><span>New patient</span>
+        </button>
+        <div class="relative">
+          <input id="sidebar-search" type="text" placeholder="Search cases..." oninput="handleSearch(this.value)"
+            class="w-full pl-8 pr-2.5 py-1.5 text-[13px] bg-white border border-emerald-200/80 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-200" />
+          <span class="absolute left-2.5 top-1.5 text-slate-400 text-xs">&#8981;</span>
+        </div>
+        <button onclick="showView('library')" id="nav-library" class="hidden nav-btn w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-slate-700 hover:bg-emerald-100/60">
+          <span>Library</span>
+        </button>
+        <button onclick="showView('insights')" id="nav-insights" class="hidden nav-btn w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-slate-700 hover:bg-emerald-100/60">
+          <span>Insights</span>
+        </button>
+      </nav>
+
+      <!-- Recents -->
+      <div>
+        <div class="px-2.5 pb-1.5 flex items-center justify-between">
+          <span class="text-[11px] font-semibold uppercase tracking-wider text-slate-400">Recents</span>
+          <button id="clear-all-sidebar-btn" type="button" onclick="confirmClearAll()"
+            class="hidden text-[11px] font-medium text-slate-400 hover:text-rose-600 transition"
+            title="Delete all chats and results">
+            Clear all
+          </button>
+        </div>
+        <div id="recents-list" class="space-y-0.5 text-[13px]"></div>
+      </div>
+    </div>
+  </aside>
+
+  <!-- Main Workspace -->
+  <main class="flex-1 flex flex-col h-screen overflow-hidden bg-white">
+    <!-- Top thin status bar -->
+    <header class="h-11 border-b border-emerald-100/80 px-6 flex items-center justify-between gap-3 text-xs text-slate-500 shrink-0">
+      <div id="breadcrumb" class="font-medium text-slate-700 truncate">New Patient Visualization</div>
+      <div class="flex items-center gap-2 shrink-0">
+        <button id="delete-current-run-btn" type="button" onclick="confirmDeleteRun(currentRunId)"
+          class="hidden inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-slate-200 text-slate-600 hover:text-rose-600 hover:border-rose-200 hover:bg-rose-50 font-medium transition">
+          <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/></svg>
+          <span>Delete chat</span>
+        </button>
+      </div>
+    </header>
+
+    <!-- Scrollable Content Area -->
+    <div id="main-scroll" class="flex-1 overflow-y-auto px-6 py-6">
+
+      <!-- VIEW 1: COMPOSER -->
+      <section id="view-composer" class="max-w-3xl mx-auto pt-12 pb-12 space-y-6">
+        <div class="text-center space-y-2">
+          <h1 class="text-3xl sm:text-4xl font-semibold tracking-tight text-slate-900">
+            What patient are we visualizing?
+          </h1>
+          <p class="text-sm text-slate-500">
+            Generate a clinical 2D image and 3D head model from scenario notes.
+          </p>
+        </div>
+
+        <!-- Prompt Card + Minimal Controls -->
+        <div class="space-y-2.5">
+          <div class="rounded-2xl border border-emerald-200/80 shadow-sm bg-white p-4 space-y-3 focus-within:ring-2 focus-within:ring-emerald-200">
+            <textarea id="prompt-input" rows="3"
+              placeholder="Describe patient presentation (e.g., elderly male with jaundice, pale lips, severe left eyelid ptosis, monk_5)"
+              onkeydown="if(event.key==='Enter' && !event.shiftKey){event.preventDefault(); startNewRun();}"
+              class="w-full resize-none text-[15px] text-slate-800 placeholder-slate-400 focus:outline-none"></textarea>
+
+            <div class="flex items-center justify-end">
+              <button onclick="startNewRun()" id="submit-btn"
+                class="w-8 h-8 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold flex items-center justify-center transition">
+                ↑
+              </button>
+            </div>
+          </div>
+
+          <!-- Minimal Popover Triggers Below Chat Input -->
+          <div class="flex items-center justify-between px-1 text-xs text-slate-600">
+            <!-- Mode Popover -->
+            <div class="relative" id="mode-picker">
+              <button type="button" onclick="togglePicker('mode-menu')" id="mode-trigger"
+                class="inline-flex items-center gap-1 px-2 py-1 rounded-md hover:bg-emerald-50 hover:text-emerald-800 font-medium transition">
+                <span id="mode-trigger-label">Both (Image &amp; 3D)</span>
+                <svg class="w-3.5 h-3.5 text-slate-400" viewBox="0 0 20 20" fill="currentColor"><path fill-rule="evenodd" d="M5.23 7.21a.75.75 0 011.06.02L10 11.168l3.71-3.938a.75.75 0 111.08 1.04l-4.25 4.5a.75.75 0 01-1.08 0l-4.25-4.5a.75.75 0 01.02-1.06z" clip-rule="evenodd"/></svg>
+              </button>
+              <div id="mode-menu" class="hidden absolute left-0 mt-1.5 w-52 rounded-xl border border-emerald-100 bg-white shadow-lg p-1.5 z-30 space-y-0.5"></div>
+            </div>
+
+            <!-- Model Popover -->
+            <div class="relative" id="model-picker">
+              <button type="button" onclick="togglePicker('model-menu')" id="model-trigger"
+                class="inline-flex items-center gap-1 px-2 py-1 rounded-md hover:bg-emerald-50 hover:text-emerald-800 font-medium transition">
+                <span id="model-trigger-label">Loading...</span>
+                <svg class="w-3.5 h-3.5 text-slate-400" viewBox="0 0 20 20" fill="currentColor"><path fill-rule="evenodd" d="M5.23 7.21a.75.75 0 011.06.02L10 11.168l3.71-3.938a.75.75 0 111.08 1.04l-4.25 4.5a.75.75 0 01-1.08 0l-4.25-4.5a.75.75 0 01.02-1.06z" clip-rule="evenodd"/></svg>
+              </button>
+              <div id="model-menu" class="hidden absolute right-0 mt-1.5 w-64 max-h-64 overflow-y-auto rounded-xl border border-emerald-100 bg-white shadow-lg p-1.5 z-30 space-y-0.5"></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Bottom Section: Recent Generations or Test Cases -->
+        <div class="space-y-2.5 pt-2">
+          <div class="flex items-center justify-between text-xs text-slate-500 px-1">
+            <span id="composer-cards-label" class="font-medium">Test cases</span>
+            <button id="composer-clear-btn" type="button" onclick="confirmClearAll()"
+              class="hidden text-xs font-medium text-slate-400 hover:text-rose-600 transition">
+              Clear all chats &amp; results
+            </button>
+          </div>
+          <div id="composer-cards"></div>
+        </div>
+      </section>
+
+      <!-- VIEW 2: RUN / COMPARE WORKSPACE -->
+      <section id="view-run" class="hidden max-w-5xl mx-auto space-y-6 pb-8">
+        <!-- User Prompt + Extracted TraitSchema Strip -->
+        <div class="space-y-2">
+          <div id="run-prompt-title" class="text-lg font-semibold text-slate-900"></div>
+          <div id="schema-badges" class="flex flex-wrap gap-1.5 text-xs"></div>
+        </div>
+
+        <!-- Side-by-Side Execution Columns -->
+        <div id="arms-grid" class="grid grid-cols-1 md:grid-cols-2 gap-6"></div>
+
+        <!-- Comparison Metrics Card -->
+        <div id="comparison-card" class="hidden rounded-2xl border border-emerald-100 bg-white p-5 space-y-4 shadow-sm">
+          <div class="flex items-center justify-between">
+            <h3 class="text-sm font-semibold text-slate-900">Evaluation Summary</h3>
+            <span id="run-model-meta" class="text-xs text-slate-500"></span>
+          </div>
+          <div class="overflow-x-auto">
+            <table class="w-full text-sm text-left">
+              <thead class="text-xs text-slate-500 border-b border-emerald-100">
+                <tr>
+                  <th class="py-2 font-medium">Metric</th>
+                  <th id="th-arm1" class="py-2 font-medium">Image</th>
+                  <th id="th-arm2" class="py-2 font-medium">3D Model</th>
+                </tr>
+              </thead>
+              <tbody id="metrics-tbody" class="divide-y divide-slate-100 text-[13.5px]"></tbody>
+            </table>
+          </div>
+          <p id="comparison-summary-text" class="text-sm text-slate-700 leading-relaxed bg-emerald-50/50 rounded-xl p-3"></p>
+          <div id="download-bar" class="flex flex-wrap gap-2 pt-1"></div>
+        </div>
+      </section>
+
+      <!-- VIEW 3: LIBRARY -->
+      <section id="view-library" class="hidden max-w-5xl mx-auto space-y-5">
+        <div class="flex items-center justify-between">
+          <div>
+            <h2 class="text-xl font-semibold text-slate-900">Generated Patient Library</h2>
+            <p class="text-xs text-slate-500">All recorded experimental comparisons and individual renders.</p>
+          </div>
+          <div class="flex items-center gap-2">
+            <button id="library-clear-btn" type="button" onclick="confirmClearAll()"
+              class="hidden px-3 py-1.5 rounded-lg border border-rose-200 text-rose-600 hover:bg-rose-50 text-xs font-medium transition">
+              Clear all
+            </button>
+            <button onclick="showView('composer')" class="px-3 py-1.5 rounded-lg bg-slate-900 text-white text-xs font-medium">
+              + New Patient
+            </button>
+          </div>
+        </div>
+        <div id="library-grid" class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4"></div>
+      </section>
+
+      <!-- VIEW 4: INSIGHTS -->
+      <section id="view-insights" class="hidden max-w-5xl mx-auto space-y-6 pb-8">
+        <div class="flex items-center justify-between">
+          <div>
+            <h2 class="text-xl font-semibold text-slate-900">Anatomica Insights</h2>
+            <p class="text-xs text-slate-500">Aggregated thesis telemetry across saved comparison runs.</p>
+          </div>
+          <span id="insights-count-pill" class="px-3 py-1 rounded-full bg-slate-100 text-xs font-medium text-slate-700">0 runs</span>
+        </div>
+
+        <div class="grid grid-cols-1 lg:grid-cols-2 gap-5">
+          <div class="rounded-2xl border border-slate-200 p-4 space-y-3">
+            <h3 class="text-sm font-semibold text-slate-800">Median Latency, Tokens & Reliability</h3>
+            <canvas id="chart-overview" height="230"></canvas>
+          </div>
+          <div class="rounded-2xl border border-slate-200 p-4 space-y-3">
+            <h3 class="text-sm font-semibold text-slate-800">Trait Accuracy & Schema Compliance (%)</h3>
+            <canvas id="chart-accuracy" height="230"></canvas>
+          </div>
+        </div>
+
+        <div class="grid grid-cols-1 lg:grid-cols-2 gap-5">
+          <div class="rounded-2xl border border-slate-200 p-4 space-y-3">
+            <h3 class="text-sm font-semibold text-slate-800">By Sign Category</h3>
+            <table class="w-full text-xs text-left">
+              <thead class="text-slate-500 border-b border-slate-200">
+                <tr>
+                  <th class="py-2">Category</th>
+                  <th class="py-2">Runs</th>
+                  <th class="py-2">Arm 1 Time</th>
+                  <th class="py-2">Arm 2 Time</th>
+                  <th class="py-2">Arm 1 Acc</th>
+                  <th class="py-2">Arm 2 Acc</th>
+                </tr>
+              </thead>
+              <tbody id="insights-category-tbody" class="divide-y divide-slate-100"></tbody>
+            </table>
+          </div>
+          <div class="rounded-2xl border border-slate-200 p-4 space-y-3">
+            <h3 class="text-sm font-semibold text-slate-800">Why Runs Failed / Fallback Events</h3>
+            <div id="insights-failures" class="text-sm"></div>
+          </div>
+        </div>
+      </section>
+    </div>
+
+    <!-- Bottom Follow-up Chat Bar (shown in Run View) -->
+    <div id="followup-bar" class="hidden border-t border-emerald-100 bg-white px-6 py-3 shrink-0">
+      <div class="max-w-4xl mx-auto flex items-center gap-2 rounded-2xl border border-emerald-200/80 px-3.5 py-2 shadow-sm focus-within:ring-2 focus-within:ring-emerald-200">
+        <input id="followup-input" type="text"
+          placeholder='Ask for a clinical change, like "make left eyelid droop severe" or "change skin tone to monk_8"'
+          class="flex-1 text-sm focus:outline-none"
+          onkeydown="if(event.key==='Enter'){submitFollowup();}" />
+        <button onclick="submitFollowup()" id="followup-btn"
+          class="w-8 h-8 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold flex items-center justify-center text-sm transition">
+          ↑
+        </button>
+      </div>
+    </div>
+  </main>
+
+  <!-- Image Lightbox Modal -->
+  <div id="img-modal" onclick="this.classList.add('hidden')" class="hidden fixed inset-0 bg-black/70 z-50 flex items-center justify-center p-6">
+    <img id="img-modal-src" src="" class="max-h-[88vh] max-w-[90vw] rounded-2xl shadow-2xl bg-white" />
+  </div>
+
+  <!-- Delete Confirmation Modal -->
+  <div id="delete-modal" onclick="if(event.target===this) closeDeleteModal()"
+    class="hidden fixed inset-0 bg-slate-900/40 backdrop-blur-[1px] z-50 flex items-center justify-center p-4">
+    <div class="w-full max-w-md rounded-2xl bg-white border border-slate-200 shadow-xl p-5 space-y-4">
+      <div class="space-y-1.5">
+        <h3 id="delete-modal-title" class="text-base font-semibold text-slate-900">Delete chat?</h3>
+        <p id="delete-modal-desc" class="text-xs text-slate-600 leading-relaxed"></p>
+      </div>
+      <label id="delete-results-label" class="flex items-start gap-2.5 rounded-xl border border-slate-200 bg-slate-50/70 p-3 cursor-pointer select-none">
+        <input id="delete-results-checkbox" type="checkbox" checked
+          class="mt-0.5 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500" />
+        <span class="text-xs text-slate-700 leading-snug">
+          <span class="font-medium text-slate-900 block">Also delete generated result files</span>
+          <span class="text-slate-500">Removes PNG images, 3D GLB models, audit JSONs, and logs from disk.</span>
+        </span>
+      </label>
+      <div id="delete-modal-error" class="hidden rounded-lg bg-rose-50 border border-rose-200 px-3 py-2 text-xs text-rose-700"></div>
+      <div class="flex items-center justify-end gap-2 pt-1">
+        <button type="button" onclick="closeDeleteModal()" id="delete-cancel-btn"
+          class="px-3.5 py-1.5 rounded-lg border border-slate-200 text-xs font-medium text-slate-700 hover:bg-slate-50 transition">
+          Cancel
+        </button>
+        <button type="button" onclick="executePendingDelete()" id="delete-confirm-btn"
+          class="px-3.5 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold transition">
+          Delete
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <script type="module">
+    import * as THREE from 'three';
+    import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+    import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+
+    window._threeReady = { THREE, OrbitControls, GLTFLoader };
+
+    window.mount3DViewer = function(containerId, glbUrl, fallbackPngUrl) {
+      const container = document.getElementById(containerId);
+      if (!container) return;
+
+      container.innerHTML = '';
+      const width = container.clientWidth || 380;
+      const height = 290;
+
+      const scene = new THREE.Scene();
+      scene.background = new THREE.Color(0xf4f6fa);
+
+      const camera = new THREE.PerspectiveCamera(36, width / height, 0.1, 50);
+      camera.position.set(0, -0.04, 3.25);
+
+      const renderer = new THREE.WebGLRenderer({ antialias: true });
+      renderer.setSize(width, height);
+      renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+      renderer.domElement.className = 'viewer-canvas';
+      container.appendChild(renderer.domElement);
+
+      const controls = new OrbitControls(camera, renderer.domElement);
+      controls.enableDamping = true;
+      controls.target.set(0, -0.05, 0);
+
+      const amb = new THREE.AmbientLight(0xffffff, 0.58);
+      scene.add(amb);
+      const key = new THREE.DirectionalLight(0xfffaf2, 1.15);
+      key.position.set(1.4, 1.1, 3.0);
+      scene.add(key);
+      const fill = new THREE.DirectionalLight(0xeef4ff, 0.48);
+      fill.position.set(-1.6, 0.35, 2.8);
+      scene.add(fill);
+
+      const loader = new GLTFLoader();
+      loader.load(
+        glbUrl,
+        (gltf) => {
+          gltf.scene.traverse((obj) => {
+            if (obj.isMesh && obj.material) {
+              const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+              mats.forEach((m) => { m.side = THREE.DoubleSide; });
+            }
+          });
+          scene.add(gltf.scene);
+        },
+        undefined,
+        () => {
+          if (fallbackPngUrl) {
+            container.innerHTML = `<img src="${fallbackPngUrl}" class="w-full h-[290px] object-contain rounded-xl bg-[#f4f6fa]" />`;
+          }
+        }
+      );
+
+      let alive = true;
+      function animate() {
+        if (!alive || !document.body.contains(renderer.domElement)) {
+          renderer.dispose();
+          return;
+        }
+        requestAnimationFrame(animate);
+        controls.update();
+        renderer.render(scene, camera);
+      }
+      animate();
+
+      container._resetView = (mode) => {
+        if (mode === 'front') {
+          camera.position.set(0, -0.04, 3.25);
+        } else if (mode === 'left') {
+          camera.position.set(1.8, 0.0, 2.7);
+        } else {
+          camera.position.set(-1.6, 0.15, 2.8);
+        }
+        controls.target.set(0, -0.05, 0);
+        controls.update();
+      };
+    };
+  </script>
+
+  <script>
+    const PRESETS = [
+      {
+        title: "Jaundice + Left Eyelid Ptosis",
+        prompt: "elderly male with jaundice, pale lips, and severe left eyelid ptosis, monk_5"
+      },
+      {
+        title: "Bell's Palsy Right Facial Droop",
+        prompt: "adult female with right facial droop and epiphora on the right eye, monk_4"
+      },
+      {
+        title: "High Fever",
+        prompt: "adult male presenting with high fever, monk_6"
+      }
+    ];
+
+    const MODES = [
+      { id: "compare", label: "Both image and 3D" },
+      { id: "arm1", label: "Image" },
+      { id: "arm2", label: "3D model" }
+    ];
+
+    let appConfig = null;
+    let allRuns = [];
+    let totalResultFilesCount = 0;
+    let currentRunId = null;
+    let isStreaming = false;
+    let pendingDelete = null;
+    let selectedMode = "compare";
+    let selectedModel = "";
+    let chartOverview = null;
+    let chartAccuracy = null;
+
+    function trashIconSvg(cls = 'w-3.5 h-3.5') {
+      return `<svg class="${cls}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/></svg>`;
+    }
+
+    async function init() {
+      const cfgRes = await fetch('/api/config');
+      appConfig = await cfgRes.json();
+
+      const models = appConfig.models || [];
+      const preferred = models.find(m => m.id === appConfig.opencode_model) || models[0];
+      selectedModel = preferred ? preferred.id : (appConfig.opencode_model || '');
+
+      renderModeMenu();
+      renderModelMenu();
+
+      await refreshRuns();
+      renderComposerCards();
+    }
+
+    function togglePicker(menuId) {
+      const target = document.getElementById(menuId);
+      const otherId = menuId === 'mode-menu' ? 'model-menu' : 'mode-menu';
+      document.getElementById(otherId)?.classList.add('hidden');
+      target?.classList.toggle('hidden');
+    }
+
+    document.addEventListener('click', (e) => {
+      if (!e.target.closest('#mode-picker')) {
+        document.getElementById('mode-menu')?.classList.add('hidden');
+      }
+      if (!e.target.closest('#model-picker')) {
+        document.getElementById('model-menu')?.classList.add('hidden');
+      }
+    });
+
+    function renderModeMenu() {
+      const active = MODES.find(m => m.id === selectedMode) || MODES[0];
+      document.getElementById('mode-trigger-label').textContent = active.label;
+      document.getElementById('mode-menu').innerHTML = MODES.map(m => {
+        const isSel = m.id === selectedMode;
+        return `
+          <button type="button" onclick="selectMode('${m.id}')"
+            class="w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-left text-xs ${isSel ? 'bg-emerald-50 text-emerald-900 font-semibold' : 'text-slate-700 hover:bg-slate-50'}">
+            <span>${escapeHtml(m.label)}</span>
+            ${isSel ? '<span class="text-emerald-600">✓</span>' : ''}
+          </button>
+        `;
+      }).join('');
+    }
+
+    function selectMode(modeId) {
+      selectedMode = modeId;
+      renderModeMenu();
+      document.getElementById('mode-menu')?.classList.add('hidden');
+    }
+
+    function renderModelMenu() {
+      const models = appConfig?.models || [];
+      const active = models.find(m => m.id === selectedModel);
+      document.getElementById('model-trigger-label').textContent = active ? active.label : (selectedModel || 'Default');
+      document.getElementById('model-menu').innerHTML = models.map(m => {
+        const isSel = m.id === selectedModel;
+        return `
+          <button type="button" onclick="selectModel('${escapeHtml(m.id)}')"
+            class="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg text-left text-xs ${isSel ? 'bg-emerald-50 text-emerald-900 font-semibold' : 'text-slate-700 hover:bg-slate-50'}">
+            <span class="truncate">${escapeHtml(m.label)}</span>
+            <span class="flex items-center gap-1.5 shrink-0">
+              ${m.vision ? '<span class="text-[10px] text-emerald-700">Vision</span>' : ''}
+              ${isSel ? '<span class="text-emerald-600">✓</span>' : ''}
+            </span>
+          </button>
+        `;
+      }).join('');
+    }
+
+    function selectModel(modelId) {
+      selectedModel = modelId;
+      renderModelMenu();
+      document.getElementById('model-menu')?.classList.add('hidden');
+    }
+
+    function updateActionVisibility() {
+      const searchActive = Boolean((document.getElementById('sidebar-search')?.value || '').trim());
+      const hasAnyData = allRuns.length > 0 || totalResultFilesCount > 0;
+      const leftoverOnly = allRuns.length === 0 && !searchActive && totalResultFilesCount > 0;
+
+      const sidebarClearBtn = document.getElementById('clear-all-sidebar-btn');
+      if (sidebarClearBtn) {
+        sidebarClearBtn.classList.toggle('hidden', !hasAnyData || isStreaming);
+        sidebarClearBtn.textContent = leftoverOnly ? 'Clear results' : 'Clear all';
+      }
+
+      const composerClearBtn = document.getElementById('composer-clear-btn');
+      if (composerClearBtn) {
+        composerClearBtn.classList.toggle('hidden', !hasAnyData || isStreaming);
+        composerClearBtn.textContent = leftoverOnly ? 'Clear leftover results' : 'Clear all chats & results';
+      }
+
+      const libraryClearBtn = document.getElementById('library-clear-btn');
+      if (libraryClearBtn) {
+        libraryClearBtn.classList.toggle('hidden', !hasAnyData || isStreaming);
+        libraryClearBtn.textContent = leftoverOnly ? 'Clear results' : 'Clear all';
+      }
+
+      const inRunView = !document.getElementById('view-run')?.classList.contains('hidden');
+      const deleteCurrentBtn = document.getElementById('delete-current-run-btn');
+      if (deleteCurrentBtn) {
+        deleteCurrentBtn.classList.toggle('hidden', !inRunView || !currentRunId || isStreaming);
+      }
+    }
+
+    async function refreshRuns(query = '') {
+      const res = await fetch(`/api/runs?q=${encodeURIComponent(query)}`);
+      const data = await res.json();
+      allRuns = data.runs || [];
+      totalResultFilesCount = Number(data.result_files_count || 0);
+      renderRecents();
+      updateActionVisibility();
+      if (!document.getElementById('view-composer').classList.contains('hidden')) {
+        renderComposerCards();
+      }
+      if (!document.getElementById('view-library').classList.contains('hidden')) {
+        renderLibrary();
+      }
+    }
+
+    function handleSearch(val) {
+      refreshRuns(val);
+    }
+
+    function renderRecents() {
+      const el = document.getElementById('recents-list');
+      if (!allRuns.length) {
+        el.innerHTML = `<div class="px-2.5 py-2 text-xs text-slate-400">No runs yet</div>`;
+        return;
+      }
+      el.innerHTML = allRuns.slice(0, 12).map(r => {
+        const active = r.run_id === currentRunId ? 'bg-emerald-100/80 font-medium text-emerald-950' : 'text-slate-600 hover:bg-emerald-100/50';
+        const safeId = escapeHtml(r.run_id);
+        return `
+          <div class="group flex items-center gap-1 rounded-lg ${active}">
+            <button type="button" data-run-id="${safeId}" onclick="openRun(this.dataset.runId)" class="flex-1 min-w-0 text-left px-2.5 py-1.5 truncate">
+              ${escapeHtml(r.title)}
+            </button>
+            <button type="button" data-run-id="${safeId}" onclick="event.stopPropagation(); confirmDeleteRun(this.dataset.runId)"
+              title="Delete chat and results" aria-label="Delete chat"
+              class="shrink-0 mr-1 p-1 rounded text-slate-400 hover:text-rose-600 hover:bg-rose-50 opacity-0 group-hover:opacity-100 focus:opacity-100 transition">
+              ${trashIconSvg('w-3.5 h-3.5')}
+            </button>
+          </div>
+        `;
+      }).join('');
+    }
+
+    function renderComposerCards() {
+      const container = document.getElementById('composer-cards');
+      const presetStrip = PRESETS.map((p, idx) => `
+        <button type="button" onclick="prefillPreset(${idx})"
+          class="text-xs font-medium px-2.5 py-1 rounded-full bg-emerald-50/80 border border-emerald-200 text-emerald-900 hover:bg-emerald-100 transition">
+          ${escapeHtml(p.title)}
+        </button>
+      `).join('');
+
+      if (allRuns.length > 0) {
+        document.getElementById('composer-cards-label').textContent = 'Recent generations';
+        container.className = 'space-y-3';
+        const cards = allRuns.slice(0, 3).map(r => {
+          const thumb = r.arms?.arm1?.image_url || r.arms?.arm2?.image_url || '';
+          const safeId = escapeHtml(r.run_id);
+          return `
+            <div class="group relative rounded-xl border border-emerald-100 hover:border-emerald-300 bg-white overflow-hidden shadow-sm transition">
+              <button type="button" data-run-id="${safeId}" onclick="openRun(this.dataset.runId)" class="w-full text-left block">
+                <div class="h-28 bg-slate-50 flex items-center justify-center overflow-hidden">
+                  ${thumb ? `<img src="${thumb}" class="w-full h-full object-cover" />` : `<span class="text-xs text-slate-400">Preview</span>`}
+                </div>
+                <div class="p-2.5">
+                  <div class="text-xs font-semibold text-slate-800 truncate">${escapeHtml(r.title)}</div>
+                  <div class="text-[11px] text-slate-500 mt-0.5">${escapeHtml(r.category || r.mode)}</div>
+                </div>
+              </button>
+              <button type="button" data-run-id="${safeId}" onclick="event.stopPropagation(); confirmDeleteRun(this.dataset.runId)"
+                title="Delete chat and results" aria-label="Delete chat"
+                class="absolute top-2 right-2 p-1.5 rounded-lg bg-white/90 border border-slate-200 text-slate-500 hover:text-rose-600 hover:border-rose-200 opacity-0 group-hover:opacity-100 focus:opacity-100 shadow-sm transition">
+                ${trashIconSvg('w-3.5 h-3.5')}
+              </button>
+            </div>
+          `;
+        }).join('');
+        container.innerHTML = `
+          <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">${cards}</div>
+          <div class="flex flex-wrap items-center gap-2 pt-1">
+            <span class="text-[11px] text-slate-400 font-medium">Presets:</span>
+            ${presetStrip}
+          </div>
+        `;
+      } else {
+        document.getElementById('composer-cards-label').textContent = 'Test cases';
+        container.className = 'flex flex-wrap items-center gap-2 px-1';
+        container.innerHTML = presetStrip;
+      }
+      updateActionVisibility();
+    }
+
+    function prefillPreset(idx) {
+      const input = document.getElementById('prompt-input');
+      input.value = PRESETS[idx].prompt;
+      input.focus();
+    }
+
+    function showView(name) {
+      ['composer', 'run', 'library', 'insights'].forEach(v => {
+        document.getElementById(`view-${v}`).classList.toggle('hidden', v !== name);
+      });
+      document.getElementById('followup-bar').classList.toggle('hidden', name !== 'run');
+      if (name === 'composer') {
+        currentRunId = null;
+        document.getElementById('breadcrumb').textContent = 'New Patient Visualization';
+        renderRecents();
+        renderComposerCards();
+      } else if (name === 'library') {
+        document.getElementById('breadcrumb').textContent = 'Library';
+        renderLibrary();
+      } else if (name === 'insights') {
+        document.getElementById('breadcrumb').textContent = 'Insights';
+        loadInsights();
+      }
+      updateActionVisibility();
+    }
+
+    async function startNewRun() {
+      const prompt = document.getElementById('prompt-input').value.trim();
+      if (!prompt) return;
+      await executeStream('/api/runs/stream', {
+        prompt,
+        mode: selectedMode,
+        model: selectedModel,
+      });
+    }
+
+    async function submitFollowup() {
+      if (!currentRunId) return;
+      const input = document.getElementById('followup-input');
+      const instruction = input.value.trim();
+      if (!instruction) return;
+      input.value = '';
+      await executeStream(`/api/runs/${currentRunId}/refine/stream`, {
+        instruction,
+        model: selectedModel,
+      });
+    }
+
+    async function executeStream(url, body) {
+      const submitBtn = document.getElementById('submit-btn');
+      const followupBtn = document.getElementById('followup-btn');
+      isStreaming = true;
+      currentRunId = null;
+      submitBtn.disabled = true;
+      followupBtn.disabled = true;
+      submitBtn.classList.add('opacity-50');
+      followupBtn.classList.add('opacity-50');
+
+      showView('run');
+      document.getElementById('comparison-card').classList.add('hidden');
+      document.getElementById('schema-badges').innerHTML = '';
+      document.getElementById('run-prompt-title').textContent = body.prompt || body.instruction;
+      document.getElementById('breadcrumb').textContent = (body.prompt || body.instruction).slice(0, 60);
+
+      activeStreamState = { arms: {} };
+
+      try {
+        const resp = await fetch(url, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(body),
+        });
+        if (!resp.ok) {
+          throw new Error(`Server returned ${resp.status}`);
+        }
+
+        const reader = resp.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = '';
+
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          const parts = buffer.split('\n\n');
+          buffer = parts.pop();
+          for (const part of parts) {
+            const line = part.trim();
+            if (!line.startsWith('data:')) continue;
+            const evt = JSON.parse(line.slice(5).trim());
+            handleStreamEvent(evt);
+          }
+        }
+      } catch (err) {
+        document.getElementById('arms-grid').innerHTML = `
+          <div class="col-span-full rounded-2xl border border-rose-200 bg-rose-50 p-4 text-sm text-rose-700">
+            Run failed: ${escapeHtml(err.message)}
+          </div>
+        `;
+      } finally {
+        isStreaming = false;
+        submitBtn.disabled = false;
+        followupBtn.disabled = false;
+        submitBtn.classList.remove('opacity-50');
+        followupBtn.classList.remove('opacity-50');
+        updateActionVisibility();
+      }
+    }
+
+    function handleStreamEvent(evt) {
+      if (evt.type === 'run_start') {
+        currentRunId = evt.run_id;
+        setupArmColumns(evt.selected_arms);
+      } else if (evt.type === 'step_update') {
+        updateStepRow(evt.arm, evt);
+      } else if (evt.type === 'arm_complete') {
+        renderArmOutput(evt.arm, evt.data);
+      } else if (evt.type === 'run_complete') {
+        renderCompletedRun(evt.run);
+        refreshRuns();
+      }
+    }
+
+    function setupArmColumns(selectedArms) {
+      const grid = document.getElementById('arms-grid');
+      grid.className = selectedArms.length === 1
+        ? 'grid grid-cols-1 max-w-xl mx-auto gap-6'
+        : 'grid grid-cols-1 md:grid-cols-2 gap-6';
+
+      grid.innerHTML = selectedArms.map(arm => {
+        const title = arm === 'arm1' ? 'Image' : '3D Model';
+        return `
+          <div class="rounded-2xl border border-emerald-100 bg-white p-4 space-y-3 shadow-sm">
+            <div class="flex items-center justify-between">
+              <div class="text-sm font-semibold text-slate-800">${title}</div>
+              <button onclick="toggleSteps('${arm}')" id="arm-status-${arm}" class="text-xs text-slate-500 hover:text-emerald-700 flex items-center gap-1.5">
+                <span class="spinner"></span><span>Running...</span>
+              </button>
+            </div>
+            <div id="steps-${arm}" class="space-y-2 text-xs"></div>
+            <div id="output-${arm}" class="rounded-xl bg-slate-50 border border-slate-100 min-h-[290px] flex items-center justify-center text-xs text-slate-400">
+              Waiting for render...
+            </div>
+          </div>
+        `;
+      }).join('');
+    }
+
+    function toggleSteps(arm) {
+      document.getElementById(`steps-${arm}`)?.classList.toggle('hidden');
+    }
+
+    function updateStepRow(arm, step) {
+      const container = document.getElementById(`steps-${arm}`);
+      if (!container) return;
+      const stepId = step.id || step.step;
+      let row = document.getElementById(`step-${arm}-${stepId}`);
+      if (!row) {
+        row = document.createElement('div');
+        row.id = `step-${arm}-${stepId}`;
+        row.className = 'flex items-start justify-between gap-2 py-0.5';
+        container.appendChild(row);
+      }
+      const icon = step.status === 'done'
+        ? '<span class="text-emerald-600 font-bold">✓</span>'
+        : '<span class="spinner mt-0.5"></span>';
+      const rightMeta = step.status === 'done'
+        ? `<span class="text-slate-400 whitespace-nowrap">${formatMs(step.duration_ms)}${step.tokens ? `, ${step.tokens} tok` : ''}</span>`
+        : '';
+
+      row.innerHTML = `
+        <div class="flex items-start gap-2">
+          ${icon}
+          <div>
+            <div class="font-medium text-slate-800">${escapeHtml(step.label || stepId)}</div>
+            <div class="text-slate-500">${escapeHtml(step.detail || '')}</div>
+          </div>
+        </div>
+        ${rightMeta}
+      `;
+    }
+
+    function renderArmOutput(arm, data) {
+      const statusBtn = document.getElementById(`arm-status-${arm}`);
+      if (statusBtn) {
+        statusBtn.innerHTML = `<span>Made in ${data.metrics.time_s}s ▾</span>`;
+      }
+
+      const box = document.getElementById(`output-${arm}`);
+      if (!box) return;
+
+      if (arm === 'arm1') {
+        box.innerHTML = `
+          <div class="w-full space-y-2 p-2">
+            <img src="${data.image_url}?t=${Date.now()}" onclick="openModal('${data.image_url}')"
+              class="w-full h-[290px] object-contain rounded-xl cursor-zoom-in bg-slate-100" />
+            ${data.is_mock ? '<div class="text-[11px] text-slate-600 bg-emerald-50 px-2 py-1 rounded">Offline placeholder shown. Configure Cloudflare Workers AI in .env for live image generation.</div>' : ''}
+          </div>
+        `;
+      } else {
+        const viewerId = `viewer-3d-${Date.now()}`;
+        const hasGlb = Boolean(data.glb_url);
+        box.innerHTML = `
+          <div class="w-full space-y-2 p-2">
+            <div class="flex items-center justify-between text-[11px] text-slate-500 px-1">
+              <span>${hasGlb ? 'Drag to rotate, scroll to zoom' : 'Frontal Render'}</span>
+              <div class="flex gap-1">
+                ${hasGlb ? `<button onclick="document.getElementById('${viewerId}')?._resetView?.('front')" class="px-2 py-0.5 rounded bg-white border border-slate-200 hover:bg-emerald-50">Front</button>` : ''}
+                ${hasGlb ? `<button onclick="document.getElementById('${viewerId}')?._resetView?.('angle')" class="px-2 py-0.5 rounded bg-white border border-slate-200 hover:bg-emerald-50">Angle</button>` : ''}
+                ${hasGlb ? `<button onclick="toggleArm2Mode('${viewerId}', '${data.image_url}')" id="toggle-${viewerId}" class="px-2 py-0.5 rounded bg-emerald-700 text-white">PNG</button>` : ''}
+              </div>
+            </div>
+            <div id="${viewerId}" class="w-full h-[290px] rounded-xl overflow-hidden bg-[#f4f6fa]"></div>
+            <img id="png-${viewerId}" src="${data.image_url}?t=${Date.now()}" onclick="openModal('${data.image_url}')"
+              class="hidden w-full h-[290px] object-contain rounded-xl cursor-zoom-in bg-[#f4f6fa]" />
+          </div>
+        `;
+        if (hasGlb && window.mount3DViewer) {
+          setTimeout(() => window.mount3DViewer(viewerId, `${data.glb_url}?t=${Date.now()}`, data.image_url), 20);
+        } else {
+          document.getElementById(viewerId).classList.add('hidden');
+          document.getElementById(`png-${viewerId}`).classList.remove('hidden');
+        }
+      }
+    }
+
+    window.toggleArm2Mode = function(viewerId) {
+      const v3d = document.getElementById(viewerId);
+      const vpng = document.getElementById(`png-${viewerId}`);
+      const btn = document.getElementById(`toggle-${viewerId}`);
+      const showingPng = !vpng.classList.contains('hidden');
+      vpng.classList.toggle('hidden', showingPng);
+      v3d.classList.toggle('hidden', !showingPng);
+      btn.textContent = showingPng ? 'PNG' : '3D';
+    };
+
+    function renderCompletedRun(run) {
+      currentRunId = run.run_id;
+      document.getElementById('run-prompt-title').textContent = run.prompt;
+      document.getElementById('breadcrumb').textContent = run.title;
+
+      const s = run.schema || {};
+      const badges = [
+        `<span class="px-2 py-0.5 rounded-full bg-slate-100 text-slate-700">${escapeHtml(s.age)}, ${escapeHtml(s.sex)}, ${escapeHtml(s.skin_tone)}</span>`,
+        `<span class="px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-800 border border-emerald-200">${escapeHtml(run.category)}</span>`,
+        ...(s.signs || []).map(sign => {
+          const lat = sign.laterality ? ` [${sign.laterality}]` : '';
+          return `<span class="px-2 py-0.5 rounded-full bg-emerald-50/70 text-emerald-900 border border-emerald-100">${escapeHtml(sign.sign)} (${escapeHtml(sign.severity)})${escapeHtml(lat)}</span>`;
+        })
+      ];
+      document.getElementById('schema-badges').innerHTML = badges.join('');
+
+      const a1 = run.arms?.arm1;
+      const a2 = run.arms?.arm2;
+      const m1 = a1?.metrics;
+      const m2 = a2?.metrics;
+
+      document.getElementById('comparison-card').classList.remove('hidden');
+      const imgModelUsed = a1?.render_metadata?.model;
+      document.getElementById('run-model-meta').textContent = imgModelUsed ? `LLM/VLM: ${run.model} • Img: ${imgModelUsed}` : `Model: ${run.model}`;
+      document.getElementById('th-arm1').classList.toggle('hidden', !m1);
+      document.getElementById('th-arm2').classList.toggle('hidden', !m2);
+
+      const rows = [
+        ['Time', m1 ? `${m1.time_s}s` : null, m2 ? `${m2.time_s}s` : null],
+        ['Tokens', m1 ? `${m1.tokens.toLocaleString()}` : null, m2 ? `${m2.tokens.toLocaleString()}` : null],
+        [
+          'Schema, first try',
+          m1 ? statusTag(m1.schema_first_try ? 'Valid' : 'Repaired', m1.schema_first_try) : null,
+          m2 ? statusTag(m2.schema_first_try ? 'Valid' : 'Repaired', m2.schema_first_try) : null,
+        ],
+        [
+          'Accuracy check',
+          m1 ? statusTag(m1.recall_label, m1.accuracy_passed) : null,
+          m2 ? statusTag(m2.recall_label, m2.accuracy_passed) : null,
+        ],
+        ['Fixes before render', m1 ? `${m1.fixes_before_render}` : null, m2 ? `${m2.fixes_before_render} (Deterministic)` : null],
+      ];
+
+      document.getElementById('metrics-tbody').innerHTML = rows.map(([label, v1, v2]) => `
+        <tr>
+          <td class="py-2 text-slate-600">${label}</td>
+          ${m1 ? `<td class="py-2 font-medium text-slate-900">${v1}</td>` : ''}
+          ${m2 ? `<td class="py-2 font-medium text-slate-900">${v2}</td>` : ''}
+        </tr>
+      `).join('');
+
+      document.getElementById('comparison-summary-text').textContent = run.summary_text || '';
+
+      const dl = [];
+      if (a1?.image_url) dl.push(`<a href="${a1.image_url}" download class="px-3 py-1.5 rounded-lg border border-emerald-200 hover:bg-emerald-50 text-xs font-medium">↓ Image (PNG)</a>`);
+      if (a2?.glb_url) dl.push(`<a href="${a2.glb_url}" download class="px-3 py-1.5 rounded-lg border border-emerald-200 hover:bg-emerald-50 text-xs font-medium">↓ 3D Model (GLB)</a>`);
+      if (a2?.image_url) dl.push(`<a href="${a2.image_url}" download class="px-3 py-1.5 rounded-lg border border-emerald-200 hover:bg-emerald-50 text-xs font-medium">↓ Frontal Render (PNG)</a>`);
+      if (a1?.json_url) dl.push(`<a href="${a1.json_url}" target="_blank" class="px-3 py-1.5 rounded-lg border border-emerald-200 hover:bg-emerald-50 text-xs font-medium">Image Audit JSON</a>`);
+      if (a2?.json_url) dl.push(`<a href="${a2.json_url}" target="_blank" class="px-3 py-1.5 rounded-lg border border-emerald-200 hover:bg-emerald-50 text-xs font-medium">3D Audit JSON</a>`);
+      document.getElementById('download-bar').innerHTML = dl.join('');
+    }
+
+    async function openRun(runId) {
+      const res = await fetch(`/api/runs/${encodeURIComponent(runId)}`);
+      if (!res.ok) return;
+      const run = await res.json();
+      showView('run');
+      const selected = Object.keys(run.arms || {});
+      setupArmColumns(selected);
+      for (const arm of selected) {
+        const armData = run.arms[arm];
+        (armData.steps || []).forEach(st => updateStepRow(arm, st));
+        renderArmOutput(arm, armData);
+      }
+      renderCompletedRun(run);
+      renderRecents();
+      updateActionVisibility();
+    }
+
+    function renderLibrary() {
+      const grid = document.getElementById('library-grid');
+      if (!allRuns.length) {
+        grid.innerHTML = `<div class="col-span-full text-center py-12 text-sm text-slate-400">No runs saved yet. Create one from New patient.</div>`;
+        return;
+      }
+      grid.innerHTML = allRuns.map(r => {
+        const img1 = r.arms?.arm1?.image_url;
+        const img2 = r.arms?.arm2?.image_url;
+        const safeId = escapeHtml(r.run_id);
+        return `
+          <div class="group relative rounded-2xl border border-slate-200 hover:border-slate-400 bg-white overflow-hidden shadow-sm transition">
+            <button type="button" data-run-id="${safeId}" onclick="openRun(this.dataset.runId)" class="w-full text-left block">
+              <div class="grid grid-cols-2 gap-0.5 bg-slate-100 h-36">
+                <div class="bg-slate-50 flex items-center justify-center overflow-hidden">
+                  ${img1 ? `<img src="${img1}" class="w-full h-full object-cover" />` : `<span class="text-[11px] text-slate-400">No Arm 1</span>`}
+                </div>
+                <div class="bg-[#f4f6fa] flex items-center justify-center overflow-hidden">
+                  ${img2 ? `<img src="${img2}" class="w-full h-full object-cover" />` : `<span class="text-[11px] text-slate-400">No Arm 2</span>`}
+                </div>
+              </div>
+              <div class="p-3 space-y-1">
+                <div class="text-sm font-semibold text-slate-900 truncate">${escapeHtml(r.title)}</div>
+                <div class="flex items-center justify-between text-[11px] text-slate-500">
+                  <span>${escapeHtml(r.category || '')}</span>
+                  <span>${r.arms?.arm1?.metrics?.time_s ?? '-'}s vs ${r.arms?.arm2?.metrics?.time_s ?? '-'}s</span>
+                </div>
+              </div>
+            </button>
+            <button type="button" data-run-id="${safeId}" onclick="event.stopPropagation(); confirmDeleteRun(this.dataset.runId)"
+              title="Delete chat and results" aria-label="Delete chat"
+              class="absolute top-2.5 right-2.5 p-1.5 rounded-lg bg-white/90 border border-slate-200 text-slate-500 hover:text-rose-600 hover:border-rose-200 opacity-0 group-hover:opacity-100 focus:opacity-100 shadow-sm transition">
+              ${trashIconSvg('w-3.5 h-3.5')}
+            </button>
+          </div>
+        `;
+      }).join('');
+    }
+
+    async function loadInsights() {
+      const res = await fetch('/api/insights');
+      const data = await res.json();
+      document.getElementById('insights-count-pill').textContent = `${data.total_runs} runs logged`;
+
+      const a1 = data.arm1 || {};
+      const a2 = data.arm2 || {};
+
+      if (chartOverview) chartOverview.destroy();
+      chartOverview = new Chart(document.getElementById('chart-overview'), {
+        type: 'bar',
+        data: {
+          labels: ['Median Time (s)', 'Avg Fixes / Loops', 'Tokens (x100)'],
+          datasets: [
+            { label: 'Arm 1 (Diffusion)', data: [a1.median_time_s || 0, a1.avg_fixes || 0, ((a1.median_tokens || 0) / 100).toFixed(1)], backgroundColor: '#2563eb' },
+            { label: 'Arm 2 (Parametric 3D)', data: [a2.median_time_s || 0, a2.avg_fixes || 0, ((a2.median_tokens || 0) / 100).toFixed(1)], backgroundColor: '#f97316' }
+          ]
+        },
+        options: { indexAxis: 'y', responsive: true, plugins: { legend: { position: 'bottom' } } }
+      });
+
+      if (chartAccuracy) chartAccuracy.destroy();
+      chartAccuracy = new Chart(document.getElementById('chart-accuracy'), {
+        type: 'bar',
+        data: {
+          labels: ['Valid First Try (%)', 'Accuracy Passed (%)', 'Avg Trait Recall (%)'],
+          datasets: [
+            { label: 'Arm 1 (Diffusion)', data: [a1.valid_first_try_pct || 0, a1.accuracy_passed_pct || 0, a1.avg_recall_pct || 0], backgroundColor: '#2563eb' },
+            { label: 'Arm 2 (Parametric 3D)', data: [a2.valid_first_try_pct || 0, a2.accuracy_passed_pct || 0, a2.avg_recall_pct || 0], backgroundColor: '#f97316' }
+          ]
+        },
+        options: { indexAxis: 'y', responsive: true, scales: { x: { max: 100 } }, plugins: { legend: { position: 'bottom' } } }
+      });
+
+      const catBody = document.getElementById('insights-category-tbody');
+      catBody.innerHTML = (data.by_category || []).length
+        ? data.by_category.map(c => `
+            <tr>
+              <td class="py-2 font-medium text-slate-800">${escapeHtml(c.category)}</td>
+              <td class="py-2">${c.runs}</td>
+              <td class="py-2">${c.arm1_median_s ?? '-'}s</td>
+              <td class="py-2">${c.arm2_median_s ?? '-'}s</td>
+              <td class="py-2">${c.arm1_acc_pct !== null ? c.arm1_acc_pct + '%' : '-'}</td>
+              <td class="py-2">${c.arm2_acc_pct !== null ? c.arm2_acc_pct + '%' : '-'}</td>
+            </tr>
+          `).join('')
+        : `<tr><td colspan="6" class="py-4 text-center text-slate-400">Run a comparison to populate categories</td></tr>`;
+
+      const failDiv = document.getElementById('insights-failures');
+      const f1 = Object.entries(a1.failures || {});
+      const f2 = Object.entries(a2.failures || {});
+      if (!f1.length && !f2.length) {
+        failDiv.innerHTML = `<div class="rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-700 px-3 py-2 text-xs font-medium">✓ No failed runs logged</div>`;
+      } else {
+        failDiv.innerHTML = [
+          ...f1.map(([k, v]) => `<div class="text-xs text-rose-700">Arm 1 failed at <b>${escapeHtml(k)}</b>: ${v}</div>`),
+          ...f2.map(([k, v]) => `<div class="text-xs text-rose-700">Arm 2 failed at <b>${escapeHtml(k)}</b>: ${v}</div>`),
+        ].join('');
+      }
+    }
+
+    function statusTag(text, ok) {
+      return ok
+        ? `<span class="text-emerald-700 font-semibold">${escapeHtml(text)}</span>`
+        : `<span class="text-slate-600 font-semibold">${escapeHtml(text)}</span>`;
+    }
+
+    function formatMs(ms) {
+      if (!ms || ms < 1000) return `${Math.round(ms || 0)}ms`;
+      return `${(ms / 1000).toFixed(1)}s`;
+    }
+
+    function openModal(src) {
+      document.getElementById('img-modal-src').src = src;
+      document.getElementById('img-modal').classList.remove('hidden');
+    }
+
+    function openDeleteModal({ mode, runId = null, title, desc, confirmText, lockResultsCheckbox = false }) {
+      pendingDelete = { mode, runId };
+      document.getElementById('delete-modal-title').textContent = title;
+      document.getElementById('delete-modal-desc').textContent = desc;
+      const checkbox = document.getElementById('delete-results-checkbox');
+      const label = document.getElementById('delete-results-label');
+      checkbox.checked = true;
+      checkbox.disabled = lockResultsCheckbox;
+      label.classList.toggle('opacity-60', lockResultsCheckbox);
+
+      const errEl = document.getElementById('delete-modal-error');
+      errEl.textContent = '';
+      errEl.classList.add('hidden');
+
+      const confirmBtn = document.getElementById('delete-confirm-btn');
+      const cancelBtn = document.getElementById('delete-cancel-btn');
+      confirmBtn.disabled = false;
+      cancelBtn.disabled = false;
+      confirmBtn.textContent = confirmText;
+
+      document.getElementById('delete-modal').classList.remove('hidden');
+    }
+
+    function closeDeleteModal() {
+      pendingDelete = null;
+      document.getElementById('delete-modal')?.classList.add('hidden');
+    }
+
+    function confirmDeleteRun(runId) {
+      if (isStreaming || !runId) return;
+      const run = allRuns.find(r => r.run_id === runId);
+      const label = run?.title || runId;
+      openDeleteModal({
+        mode: 'single',
+        runId,
+        title: 'Delete chat?',
+        desc: `Remove "${label}" from your history. You can also remove its generated result files.`,
+        confirmText: 'Delete',
+      });
+    }
+
+    function confirmClearAll() {
+      if (isStreaming) return;
+      const searchActive = Boolean((document.getElementById('sidebar-search')?.value || '').trim());
+      const leftoverOnly = allRuns.length === 0 && !searchActive && totalResultFilesCount > 0;
+      openDeleteModal({
+        mode: 'all',
+        title: leftoverOnly ? 'Clear leftover results?' : 'Start fresh?',
+        desc: leftoverOnly
+          ? 'This will remove all remaining generated result files in results/ so you can start fresh.'
+          : 'This will permanently delete all saved chats so you can start fresh.',
+        confirmText: leftoverOnly ? 'Clear results' : 'Clear all',
+        lockResultsCheckbox: leftoverOnly,
+      });
+    }
+
+    async function executePendingDelete() {
+      if (!pendingDelete) return;
+      const { mode, runId } = pendingDelete;
+      const deleteResults = document.getElementById('delete-results-checkbox').checked;
+      const confirmBtn = document.getElementById('delete-confirm-btn');
+      const cancelBtn = document.getElementById('delete-cancel-btn');
+      const errEl = document.getElementById('delete-modal-error');
+
+      confirmBtn.disabled = true;
+      cancelBtn.disabled = true;
+      confirmBtn.textContent = 'Deleting...';
+      errEl.classList.add('hidden');
+
+      try {
+        const url = mode === 'single'
+          ? `/api/runs/${encodeURIComponent(runId)}?delete_results=${deleteResults}`
+          : `/api/runs?delete_results=${deleteResults}`;
+        const resp = await fetch(url, { method: 'DELETE' });
+        if (!resp.ok && !(mode === 'single' && resp.status === 404)) {
+          throw new Error(`Delete failed (${resp.status})`);
+        }
+
+        closeDeleteModal();
+
+        if (mode === 'all') {
+          currentRunId = null;
+          document.getElementById('arms-grid').innerHTML = '';
+          const searchInput = document.getElementById('sidebar-search');
+          if (searchInput) searchInput.value = '';
+          await refreshRuns('');
+          if (!document.getElementById('view-run').classList.contains('hidden')) {
+            showView('composer');
+          } else if (!document.getElementById('view-insights').classList.contains('hidden')) {
+            await loadInsights();
+          }
+        } else {
+          if (currentRunId === runId) {
+            currentRunId = null;
+            document.getElementById('arms-grid').innerHTML = '';
+            showView('composer');
+          }
+          const q = document.getElementById('sidebar-search')?.value || '';
+          await refreshRuns(q);
+          if (!document.getElementById('view-insights').classList.contains('hidden')) {
+            await loadInsights();
+          }
+        }
+      } catch (err) {
+        errEl.textContent = err.message || 'Could not complete deletion.';
+        errEl.classList.remove('hidden');
+        confirmBtn.disabled = false;
+        cancelBtn.disabled = false;
+        confirmBtn.textContent = mode === 'all' ? 'Clear all' : 'Delete';
+      }
+    }
+
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') {
+        closeDeleteModal();
+        document.getElementById('img-modal')?.classList.add('hidden');
+      }
+    });
+
+    function escapeHtml(s) {
+      return String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+    }
+
+    window.showView = showView;
+    window.startNewRun = startNewRun;
+    window.submitFollowup = submitFollowup;
+    window.prefillPreset = prefillPreset;
+    window.togglePicker = togglePicker;
+    window.selectMode = selectMode;
+    window.selectModel = selectModel;
+    window.openRun = openRun;
+    window.handleSearch = handleSearch;
+    window.toggleSteps = toggleSteps;
+    window.openModal = openModal;
+    window.confirmDeleteRun = confirmDeleteRun;
+    window.confirmClearAll = confirmClearAll;
+    window.closeDeleteModal = closeDeleteModal;
+    window.executePendingDelete = executePendingDelete;
+
+    init();
+  </script>
+</body>
+</html>
