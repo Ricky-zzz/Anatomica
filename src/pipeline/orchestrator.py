@@ -603,17 +603,65 @@ class GenerationPipeline:
 
     @staticmethod
     def _build_comparison_summary(schema: TraitSchema, arms: Dict[str, Any]) -> str:
+        plain_names = {
+            "jaundice": "jaundice",
+            "pallor": "pallor",
+            "cyanosis": "cyanosis",
+            "flushing": "facial flushing",
+            "periorbital_edema": "eye puffiness",
+            "diaphoresis": "sweating",
+            "glassy_eyes": "glassy eyes",
+            "ptosis": "drooping eyelid",
+            "facial_droop": "facial droop",
+            "rhinorrhea": "runny nose",
+            "epiphora": "watery eye",
+        }
+
+        def _join_plain(items: List[str]) -> str:
+            if not items:
+                return ""
+            if len(items) == 1:
+                return items[0]
+            if len(items) == 2:
+                return f"{items[0]} and {items[1]}"
+            return ", ".join(items[:-1]) + f", and {items[-1]}"
+
         if "arm1" in arms and "arm2" in arms:
             m1 = arms["arm1"]["metrics"]
             m2 = arms["arm2"]["metrics"]
             diff = round(abs(m1["time_s"] - m2["time_s"]), 2)
-            faster = "Arm 2 (Parametric 3D)" if m2["time_s"] <= m1["time_s"] else "Arm 1 (Diffusion)"
-            asym = [s.sign for s in schema.signs if s.laterality and s.laterality.value in ("left", "right")]
-            asym_note = f" Unilateral traits ({', '.join(asym)}) are encoded deterministically in Arm 2." if asym else ""
-            return (
-                f"{faster} finished {diff}s faster under identical OpenCode parsing ({len(schema.signs)} signs). "
-                f"Arm 1 scored {m1['recall_label']} ({m1['fixes_before_render']} fixes) vs Arm 2 {m2['recall_label']} (0 fixes).{asym_note}"
+            faster = "The 3D model" if m2["time_s"] <= m1["time_s"] else "The image"
+            speed_note = "Both finished in roughly the same time." if diff < 0.2 else f"{faster} finished {diff}s faster."
+
+            p1 = bool(m1.get("accuracy_passed"))
+            p2 = bool(m2.get("accuracy_passed"))
+            fixes = int(m1.get("fixes_before_render") or 0)
+            fix_phrase = f" even after {fixes} {'retry' if fixes == 1 else 'retries'}" if fixes else ""
+
+            if p1 and p2:
+                acc_note = "Both the image and the 3D model captured all requested symptoms."
+            elif p2 and not p1:
+                acc_note = f"The 3D model accurately showed every requested symptom on the first try, while the image missed some features{fix_phrase}."
+            elif p1 and not p2:
+                acc_note = "The image showed every requested symptom, while the 3D model missed some details."
+            else:
+                acc_note = f"Both outputs captured some of the requested details, though the image still missed features{fix_phrase}."
+
+            asym = [
+                plain_names.get(s.sign, s.sign.replace("_", " "))
+                for s in schema.signs
+                if s.laterality and s.laterality.value in ("left", "right")
+            ]
+            asym_note = (
+                f" One-sided symptoms like {_join_plain(asym)} are built directly into the 3D model's shape and surface, keeping their side consistent."
+                if asym
+                else ""
             )
-        only_arm = next(iter(arms.values()))
+            return f"{speed_note} {acc_note}{asym_note}"
+
+        only_key, only_arm = next(iter(arms.items()))
         m = only_arm["metrics"]
-        return f"{only_arm['title']} completed in {m['time_s']}s using {m['tokens']} tokens ({m['recall_label']})."
+        label = "The image" if only_key == "arm1" else "The 3D model"
+        if m.get("accuracy_passed"):
+            return f"{label} finished in {m['time_s']}s and captured all requested symptoms."
+        return f"{label} finished in {m['time_s']}s, though some requested symptoms were missing or placed on the wrong side."
