@@ -1,6 +1,6 @@
 # Thesis Draft Plan: Scenario-to-Patient-Face Generation in an Educational HIS
 
-**Working Title:** *Comparative Evaluation of Diffusion-Based versus Parametric 3D Generation of Patient Facial Visualizations from Clinical Scenario Descriptions in an Educational Hospital Information System*
+**Title (Locked):** *Comparative Evaluation of Diffusion-Based and Parametric 3D Rendering of Patient Facial Signs for Nursing Simulation*
 
 **Type:** Development + Comparative Experimental Evaluation
 **Domain:** Nursing Informatics / Generative AI (Multimodal: LLM + Text-to-Image + VLM)
@@ -185,7 +185,7 @@ See `AGENT_ARCHITECTURE_NOTE.md` for endpoints, schema, and demo commands.
 ## 7. MVP Checklist
 
 ### Phase 0: Pre-paper (week 1)
-- [ ] Lock title + RQs + SOP with adviser
+- [x] Lock title + RQs + SOP with adviser
 - [ ] Rewrite Chapter 1 (reuse nursing-education framing; swap authoring -> visualization problem)
 - [ ] Confirm Gemini API access (Plus subscription != API key) or OpenCode Go image endpoint
 
@@ -323,7 +323,7 @@ laravel/                         # client integration
       pipeline held constant (classmate owns one-shot vs agentic)
 - [x] Evaluators = Dr. Evan + Nursing Department faculty (main users)
 - [x] No GPU -> API-first for diffusion; CPU-only for 3D
-- [x] Pre-oral target: late Nov / early Dec 2026
+- [x] Pre-oral defense scheduled: December 12, 2026
 - [x] Realism relaxed (Oct 31): stylized output accepted by Dr. Evan;
       flow = build -> Dr. Evan tests -> iterate (trial and error with client)
 - [ ] Confirm Gemini API key access (Plus subscription is NOT an API key);
@@ -343,7 +343,7 @@ laravel/                         # client integration
 | 2 | Nov 8-14 | Chapter 2 RRL (Section 8 citations); Gemini API spike (3 descriptions) |
 | 3 | Nov 15-21 | FLAME 3D spike (go/no-go); checklist + rubric co-design; Dr. Evan trial 1 |
 | 4 | Nov 22-28 | Chapter 3 methodology; microservice + Laravel button; pre-register test set; Dr. Evan trial 2 |
-| 5 | Dec 1+ | Pilot (5 scenarios x 2 arms); Dr. Evan trial 3; slides; grill rehearsal; pre-oral |
+| 5 | Dec 1–12 | Pilot (5 scenarios x 2 arms); paper review & thesis tightening; slides; grill rehearsal; **Dec 12 pre-oral defense** |
 
 Client-testing loop: every Dr. Evan trial feeds the next build iteration
 (sign catalog, severity scales, visual style). The trial notes double as
@@ -351,6 +351,6 @@ Chapter 4 "system iteration" material and defense evidence.
 
 ---
 
-**Last Updated:** 2026-10-31
-**Status:** New scope locked (patient face generation). Pre-oral late Nov / early Dec. Early-week focus is the capstone porting branch; thesis work is evenings/weekends around it.
+**Last Updated:** 2026-12-03
+**Status:** Title locked. Pre-oral defense scheduled for **December 12, 2026**. Rigorous paper review and thesis refinement underway ahead of defense.
 **Owner:** [Your Name] — BS CS, Golden Gate Colleges

@@ -1,6 +1,6 @@
 === ANATOMICA GENERATION LOG ===
-Run ID      : run_20261203_033531_0ca4d0
-Timestamp   : 2026-12-03T03:38:37.553385
+Run ID      : run_20261203_044039_6bcb26
+Timestamp   : 2026-12-03T04:43:29.245632
 Mode        : compare
 Category    : Asymmetric
 LLM/VLM     : gemini-4-hydrogen (temp=0.1)
@@ -30,7 +30,7 @@ Prompt      : adult female with right facial droop and epiphora on the right eye
 }
 
 --- Shared Agent Traces ---
-[PARSE] provider=opencode model=gemini-4-hydrogen duration=4113.0ms tokens=1031 first_try=True
+[PARSE] provider=opencode model=gemini-4-hydrogen duration=2675.5ms tokens=653 first_try=True
   raw_response: {
   "sex": "female",
   "age": "adult",
@@ -54,25 +54,25 @@ Prompt      : adult female with right facial droop and epiphora on the right eye
 
 === ARM1 (Diffusion Image) ===
 Status: success | Error: None
-Metrics: time=169.71s | tokens=14120 | recall=Partial (0/2) | fixes=4
+Metrics: time=158.35s | tokens=12720 | recall=Partial (0/2) | fixes=4
 Diffusion: provider=opencode model=gemini-nano-banana-2.1 mode=image_edit
 Final Prompt: Edit the patient in image 0 while keeping the exact same person, facial structure, pose, plain light-gray t-shirt, and neutral off-white studio background. Apply these specific visible changes clearly: moderate downward sagging of ONLY the mouth corner and cheek on the left side of the image with a flattened nasolabial fold, keeping the right side of the face normal and symmetric. Do not alter unaffected facial features or the unaffected side of the face.
-  [Attempt 1] mode=text_to_image file=2026-12-03_033535_adult-female-with-right_attempt1.png render_ms=27655.7 recall=Partial (0/2)
+  [Attempt 1] mode=text_to_image file=2026-12-03_044041_adult-female-with-right_attempt1.png render_ms=23481.9 recall=Partial (1/2)
     prompt: Frontal headshot portrait photograph of an adult female patient with light-medium warm olive-tan complexion (Fitzpatrick skin type III), wearing a plain light-gray crew-neck t-shirt. Plain neutral off-white studio wall background, even soft lighting, centered head-and-shoulders view looking straight at camera. Visible clinical signs: moderate unilateral downward sagging of only the patient's right mouth corner with a flattened right nasolabial fold (on the viewer's left side of the photograph), while the patient's left side of the face retains normal tone (on the viewer's right side); moderate watery tearing overflowing from only the patient's right eye onto the right cheek (on the viewer's left side of the photograph), while the left eye remains dry (on the viewer's right side). Realistic medical reference photography, plain civilian shirt only, no doctor coat, no medical equipment, no unrequested symptoms.
-    verify: present=[] missing=['facial_droop', 'epiphora'] extra=['left_facial_droop', 'left_epiphora'] skin=monk_4 score=3
-    notes : Signs appear on patient's anatomical left rather than requested right.
+    verify: present=['epiphora'] missing=['facial_droop'] extra=[] skin=monk_4 score=3
+    notes : Right epiphora is visible; right facial droop is absent, with slight left mouth downturn.
     raw   : {
-  "present_signs": [],
-  "missing_signs": ["facial_droop", "epiphora"],
-  "extra_signs": ["left_facial_droop", "left_epiphora"],
+  "present_signs": ["epiphora"],
+  "missing_signs": ["facial_droop"],
+  "extra_signs": [],
   "skin_tone_evaluated": "monk_4",
   "plausibility_score_1_to_5": 3,
-  "notes": "Signs appear on patient's anatomical left rather than requested right."
+  "notes": "Right epiphora is visible; right facial droop is absent, with slight left mouth downturn."
 }
-  [Attempt 2] mode=image_edit file=2026-12-03_033535_adult-female-with-right_attempt2.png render_ms=19745.3 recall=Partial (1/2)
-    prompt: Edit the patient in image 0 while keeping the exact same person, facial structure, pose, plain light-gray t-shirt, and neutral off-white studio background. Apply these specific visible changes clearly: moderate downward sagging of ONLY the mouth corner and cheek on the left side of the image with a flattened nasolabial fold, keeping the right side of the face normal and symmetric; moderate watery tears overflowing from ONLY the lower eyelid on the left side of the image onto the cheek, keeping the right eye completely dry. Do not alter unaffected facial features or the unaffected side of the face.
+  [Attempt 2] mode=image_edit file=2026-12-03_044041_adult-female-with-right_attempt2.png render_ms=16754.5 recall=Partial (1/2)
+    prompt: Edit the patient in image 0 while keeping the exact same person, facial structure, pose, plain light-gray t-shirt, and neutral off-white studio background. Apply these specific visible changes clearly: moderate downward sagging of ONLY the mouth corner and cheek on the left side of the image with a flattened nasolabial fold, keeping the right side of the face normal and symmetric. Do not alter unaffected facial features or the unaffected side of the face.
     verify: present=['epiphora'] missing=['facial_droop'] extra=[] skin=monk_4 score=3
-    notes : Right epiphora is clearly visible, while the mouth shows a bilateral frown without distinct right-sided facial droop.
+    notes : Right eye epiphora is clearly visible, but mouth downturn appears symmetric without distinct right facial droop.
     raw   : {
   "present_signs": [
     "epiphora"
@@ -83,46 +83,40 @@ Final Prompt: Edit the patient in image 0 while keeping the exact same person, f
   "extra_signs": [],
   "skin_tone_evaluated": "monk_4",
   "plausibility_score_1_to_5": 3,
-  "notes": "Right epiphora is clearly visible, while the mouth shows a bilateral frown without distinct right-sided facial droop."
+  "notes": "Right eye epiphora is clearly visible, but mouth downturn appears symmetric without distinct right facial droop."
 }
-  [Attempt 3] mode=image_edit file=2026-12-03_033535_adult-female-with-right_attempt3.png render_ms=23874.9 recall=Partial (1/2)
+  [Attempt 3] mode=image_edit file=2026-12-03_044041_adult-female-with-right_attempt3.png render_ms=20261.6 recall=Partial (1/2)
+    prompt: Edit the patient in image 0 while keeping the exact same person, facial structure, pose, plain light-gray t-shirt, and neutral off-white studio background. Apply these specific visible changes clearly: moderate downward sagging of ONLY the mouth corner and cheek on the left side of the image with a flattened nasolabial fold, keeping the right side of the face normal and symmetric. Do not alter unaffected facial features or the unaffected side of the face.
+    verify: present=['epiphora'] missing=['facial_droop'] extra=[] skin=monk_4 score=3
+    notes : Right epiphora is clearly visible, but the mouth shows a symmetric frown rather than a distinct unilateral right facial droop.
+    raw   : {
+  "present_signs": [
+    "epiphora"
+  ],
+  "missing_signs": [
+    "facial_droop"
+  ],
+  "extra_signs": [],
+  "skin_tone_evaluated": "monk_4",
+  "plausibility_score_1_to_5": 3,
+  "notes": "Right epiphora is clearly visible, but the mouth shows a symmetric frown rather than a distinct unilateral right facial droop."
+}
+  [Attempt 4] mode=image_edit file=2026-12-03_044041_adult-female-with-right_attempt4.png render_ms=23695.0 recall=Partial (1/2)
     prompt: Edit the patient in image 0 while keeping the exact same person, facial structure, pose, plain light-gray t-shirt, and neutral off-white studio background. Apply these specific visible changes clearly: moderate downward sagging of ONLY the mouth corner and cheek on the left side of the image with a flattened nasolabial fold, keeping the right side of the face normal and symmetric. Do not alter unaffected facial features or the unaffected side of the face.
     verify: present=['epiphora'] missing=['facial_droop'] extra=['left_facial_droop'] skin=monk_4 score=3
-    notes : Right epiphora is visible, but mouth droop appears on the patient's left side.
+    notes : Right epiphora is present, but mouth droop is predominantly on the patient's anatomical left and resembles a frown.
     raw   : {
-  "present_signs": [
-    "epiphora"
-  ],
-  "missing_signs": [
-    "facial_droop"
-  ],
-  "extra_signs": [
-    "left_facial_droop"
-  ],
+  "present_signs": ["epiphora"],
+  "missing_signs": ["facial_droop"],
+  "extra_signs": ["left_facial_droop"],
   "skin_tone_evaluated": "monk_4",
   "plausibility_score_1_to_5": 3,
-  "notes": "Right epiphora is visible, but mouth droop appears on the patient's left side."
+  "notes": "Right epiphora is present, but mouth droop is predominantly on the patient's anatomical left and resembles a frown."
 }
-  [Attempt 4] mode=image_edit file=2026-12-03_033535_adult-female-with-right_attempt4.png render_ms=17053.5 recall=Partial (1/2)
+  [Attempt 5] mode=image_edit file=2026-12-03_044041_adult-female-with-right.png render_ms=17296.4 recall=Partial (0/2)
     prompt: Edit the patient in image 0 while keeping the exact same person, facial structure, pose, plain light-gray t-shirt, and neutral off-white studio background. Apply these specific visible changes clearly: moderate downward sagging of ONLY the mouth corner and cheek on the left side of the image with a flattened nasolabial fold, keeping the right side of the face normal and symmetric. Do not alter unaffected facial features or the unaffected side of the face.
-    verify: present=['epiphora'] missing=['facial_droop'] extra=[] skin=monk_4 score=3
-    notes : Right epiphora is visible, but the mouth droop appears on the patient's left side instead of the right.
-    raw   : {
-  "present_signs": [
-    "epiphora"
-  ],
-  "missing_signs": [
-    "facial_droop"
-  ],
-  "extra_signs": [],
-  "skin_tone_evaluated": "monk_4",
-  "plausibility_score_1_to_5": 3,
-  "notes": "Right epiphora is visible, but the mouth droop appears on the patient's left side instead of the right."
-}
-  [Attempt 5] mode=image_edit file=2026-12-03_033535_adult-female-with-right.png render_ms=19500.7 recall=Partial (0/2)
-    prompt: Edit the patient in image 0 while keeping the exact same person, facial structure, pose, plain light-gray t-shirt, and neutral off-white studio background. Apply these specific visible changes clearly: moderate downward sagging of ONLY the mouth corner and cheek on the left side of the image with a flattened nasolabial fold, keeping the right side of the face normal and symmetric. Do not alter unaffected facial features or the unaffected side of the face.
-    verify: present=[] missing=['facial_droop', 'epiphora'] extra=[] skin=monk_4 score=3
-    notes : No right facial droop or epiphora visible; mild downward asymmetry appears on the patient's left mouth corner.
+    verify: present=[] missing=['facial_droop', 'epiphora'] extra=[] skin=monk_4 score=2
+    notes : Bilateral downturned mouth rather than right-sided facial droop; no visible right eye epiphora.
     raw   : {
   "present_signs": [],
   "missing_signs": [
@@ -131,13 +125,13 @@ Final Prompt: Edit the patient in image 0 while keeping the exact same person, f
   ],
   "extra_signs": [],
   "skin_tone_evaluated": "monk_4",
-  "plausibility_score_1_to_5": 3,
-  "notes": "No right facial droop or epiphora visible; mild downward asymmetry appears on the patient's left mouth corner."
+  "plausibility_score_1_to_5": 2,
+  "notes": "Bilateral downturned mouth rather than right-sided facial droop; no visible right eye epiphora."
 }
 
 === ARM2 (Parametric 3D) ===
 Status: success | Error: None
-Metrics: time=19.75s | tokens=3896 | recall=Passed (2/2) | fixes=0
+Metrics: time=14.23s | tokens=2781 | recall=Passed (2/2) | fixes=0
 3D Engine: FLAME 2023 Open (flame2023_Open.pkl, CPU) (flame_native=True)
 Parameters:
 {
@@ -173,7 +167,7 @@ Parameters:
   }
 }
 Verify: present=['facial_droop', 'epiphora'] missing=[] extra=[] skin=monk_4 score=3
-  notes : Right-sided facial droop and right eye tearing are visible; schematic 3D rendering reduces realism.
+  notes : Right facial droop and right epiphora are correctly depicted; stylized 3D rendering reduces realism.
   raw   : {
   "present_signs": [
     "facial_droop",
@@ -183,5 +177,5 @@ Verify: present=['facial_droop', 'epiphora'] missing=[] extra=[] skin=monk_4 sco
   "extra_signs": [],
   "skin_tone_evaluated": "monk_4",
   "plausibility_score_1_to_5": 3,
-  "notes": "Right-sided facial droop and right eye tearing are visible; schematic 3D rendering reduces realism."
+  "notes": "Right facial droop and right epiphora are correctly depicted; stylized 3D rendering reduces realism."
 }

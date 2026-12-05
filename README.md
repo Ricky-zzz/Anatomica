@@ -1,6 +1,6 @@
 # Anatomica
 
-> **Comparative Evaluation of Diffusion-Based versus Parametric 3D Generation of Patient Facial Visualizations from Clinical Scenario Descriptions**  
+> **Comparative Evaluation of Diffusion-Based and Parametric 3D Rendering of Patient Facial Signs for Nursing Simulation**  
 > *Research Domain: Nursing Informatics / Multimodal Generative AI*
 
 [![Python Version](https://img.shields.io/badge/python-3.10%2B-blue.svg)](https://www.python.org/)

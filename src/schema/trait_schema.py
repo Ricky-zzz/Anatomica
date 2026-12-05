@@ -1,5 +1,5 @@
 from enum import Enum
-from typing import List, Optional
+from typing import Any, Dict, List, Optional
 from pydantic import BaseModel, Field
 
 
@@ -55,7 +55,15 @@ class ClinicalSign(BaseModel):
 class TraitSchema(BaseModel):
     sex: Sex = Field(default=Sex.FEMALE, description="Biological sex presentation")
     age: AgeGroup = Field(default=AgeGroup.ADULT, description="Apparent age group")
+    age_years: Optional[float] = Field(
+        default=None,
+        description="Exact numeric age in years when stated (e.g. 0.5 for 6-month-old, 78.0). Falls back to age-group defaults.",
+    )
     skin_tone: MonkSkinTone = Field(default=MonkSkinTone.MONK_04, description="Monk Skin Tone Scale (1-10)")
     signs: List[ClinicalSign] = Field(default_factory=list, description="List of present clinical facial signs")
+    parametric_overrides: Dict[str, Any] = Field(
+        default_factory=dict,
+        description="Continuous Arm-2 3D sliders and VLM retry nudges (sign_gains, skin_tone_shift, aging_boost, dimorphism_boost).",
+    )
     source: str = Field(default="description", description="Input type: description or disease_expanded")
     raw_input: Optional[str] = Field(default=None, description="Original raw user prompt text")

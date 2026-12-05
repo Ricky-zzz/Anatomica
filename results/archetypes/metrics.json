@@ -1,0 +1,58 @@
+{
+  "infant_neutral": {
+    "jaw_width": 0.9364,
+    "cranium_top_y": 0.9944,
+    "chin_bottom_y": -1.2285,
+    "face_height": 2.2229,
+    "is_flame_native": true,
+    "is_schematic": false
+  },
+  "child_female": {
+    "jaw_width": 0.9229,
+    "cranium_top_y": 0.974,
+    "chin_bottom_y": -1.2625,
+    "face_height": 2.2365,
+    "is_flame_native": true,
+    "is_schematic": false
+  },
+  "child_male": {
+    "jaw_width": 0.9512,
+    "cranium_top_y": 0.9747,
+    "chin_bottom_y": -1.2611,
+    "face_height": 2.2358,
+    "is_flame_native": true,
+    "is_schematic": false
+  },
+  "adult_female": {
+    "jaw_width": 0.8589,
+    "cranium_top_y": 0.9424,
+    "chin_bottom_y": -1.3078,
+    "face_height": 2.2502,
+    "is_flame_native": true,
+    "is_schematic": false
+  },
+  "adult_male": {
+    "jaw_width": 0.9785,
+    "cranium_top_y": 0.9449,
+    "chin_bottom_y": -1.3031,
+    "face_height": 2.248,
+    "is_flame_native": true,
+    "is_schematic": false
+  },
+  "geriatric_female": {
+    "jaw_width": 0.8651,
+    "cranium_top_y": 0.9425,
+    "chin_bottom_y": -1.3077,
+    "face_height": 2.2502,
+    "is_flame_native": true,
+    "is_schematic": false
+  },
+  "geriatric_male": {
+    "jaw_width": 0.9721,
+    "cranium_top_y": 0.9448,
+    "chin_bottom_y": -1.3035,
+    "face_height": 2.2483,
+    "is_flame_native": true,
+    "is_schematic": false
+  }
+}

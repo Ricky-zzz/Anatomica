@@ -82,6 +82,41 @@ def _make_short_title(prompt: str, schema: TraitSchema) -> str:
     return cleaned[:41].rstrip() + "..."
 
 
+def _nudge_arm2_params(
+    schema: TraitSchema,
+    missing: List[str],
+    skin_mismatch: bool,
+    verification: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """Deterministic VLM-retry nudges for Arm 2: boost missed sign gains, correct skin tone, clarify demographics."""
+    overrides = dict(getattr(schema, "parametric_overrides", None) or {})
+    gains = dict(overrides.get("sign_gains") or {})
+    for sign_id in missing:
+        try:
+            gains[sign_id] = float(min(max(float(gains.get(sign_id, 1.0)) * 1.45, 0.2), 2.5))
+        except Exception:
+            gains[sign_id] = 1.45
+    overrides["sign_gains"] = gains
+    if skin_mismatch:
+        # Positive shift = darker (toward higher Monk numbers), negative = lighter.
+        cur_shift = float(overrides.get("skin_tone_shift", 0.0))
+        step = 0.75
+        if verification:
+            exp_m = re.search(r"monk_?(10|[1-9])", schema.skin_tone.value.lower())
+            ev_m = re.search(r"monk_?(10|[1-9])", str(verification.get("skin_tone_evaluated") or "").lower())
+            if exp_m and ev_m:
+                diff = int(exp_m.group(1)) - int(ev_m.group(1))
+                step = 0.75 if diff > 0 else -0.75
+        overrides["skin_tone_shift"] = float(min(max(cur_shift + step, -3.0), 3.0))
+    # Slight demographic clarification boost on every retry so age/sex read more clearly
+    # under the same frontal camera (thesis: retry must do something measurable).
+    overrides["aging_boost"] = float(min(max(float(overrides.get("aging_boost", 1.0)) * 1.15, 0.5), 2.0))
+    overrides["dimorphism_boost"] = float(min(max(float(overrides.get("dimorphism_boost", 1.0)) * 1.12, 0.5), 2.0))
+    schema.parametric_overrides = overrides
+    return {"sign_gains": dict(gains), "skin_tone_shift": float(overrides.get("skin_tone_shift", 0.0)),
+            "aging_boost": float(overrides["aging_boost"]), "dimorphism_boost": float(overrides["dimorphism_boost"])}
+
+
 class GenerationPipeline:
     """The fixed comparative pipeline: parse -> expand -> render -> verify -> audit."""
 
@@ -132,6 +167,23 @@ class GenerationPipeline:
         render_result = renderer.render(schema, image_path)
         verification_report = self.verifier.verify(image_path, schema)
 
+        # Arm 2 closed-loop retry: nudge continuous 3D sliders and re-render (deterministic retries).
+        fixes_before_render = 0
+        if arm_choice == 1 and render_result.error is None and settings.max_edit_loops > 0:
+            missing = list(verification_report.get("missing_signs") or [])
+            skin_mismatch = _has_skin_tone_mismatch(schema, verification_report)
+            for _loop in range(settings.max_edit_loops):
+                if not missing and not skin_mismatch:
+                    break
+                _nudge_arm2_params(schema, missing, skin_mismatch, verification_report)
+                fixes_before_render += 1
+                render_result = renderer.render(schema, image_path)
+                if render_result.error is not None:
+                    break
+                verification_report = self.verifier.verify(image_path, schema)
+                missing = list(verification_report.get("missing_signs") or [])
+                skin_mismatch = _has_skin_tone_mismatch(schema, verification_report)
+
         audit_payload = {
             "timestamp": datetime.now().isoformat(),
             "arm": arm_name,
@@ -143,6 +195,8 @@ class GenerationPipeline:
             "image_file": str(image_path.name),
             "status": "success" if render_result.error is None else "error",
             "error": render_result.error,
+            "fixes_before_render": fixes_before_render,
+            "parametric_overrides": getattr(schema, "parametric_overrides", {}),
         }
 
         save_audit_log(json_path, audit_payload)
@@ -153,6 +207,7 @@ class GenerationPipeline:
             "json_path": json_path,
             "latency_ms": render_result.generation_time_ms,
             "verification": verification_report,
+            "fixes_before_render": fixes_before_render,
         }
 
     def execute_run_stream(
@@ -519,11 +574,89 @@ class GenerationPipeline:
                 image_path, schema, model_override=active_model, temperature=active_temp
             )
             recall = _compute_recall(schema, ver_report)
+            missing = list(ver_report.get("missing_signs") or [])
+            skin_mismatch = _has_skin_tone_mismatch(schema, ver_report)
+            fixes_count = 0
+            latest_render_res = render_res
+            attempt_history: List[Dict[str, Any]] = [
+                {
+                    "attempt": 1,
+                    "mode": "parametric_3d",
+                    "model": latest_render_res.metadata.get("model_source"),
+                    "prompt": schema.raw_input,
+                    "image_file": image_path.name,
+                    "image_url": _to_web_path(image_path),
+                    "render_ms": round(latest_render_res.generation_time_ms, 1),
+                    "error": latest_render_res.error,
+                    "verification": ver_report,
+                    "recall_label": recall["recall_label"],
+                    "verify_raw_text": ver_meta.get("raw_text", ""),
+                    "parametric_overrides": dict(getattr(schema, "parametric_overrides", None) or {}),
+                }
+            ]
+            if (missing or skin_mismatch) and settings.max_edit_loops > 0 and latest_render_res.error is None:
+                for loop_idx in range(settings.max_edit_loops):
+                    fixes_count += 1
+                    preserved_path = image_path.with_name(f"{image_path.stem}_attempt{loop_idx + 1}.png")
+                    if image_path.exists():
+                        shutil.copy2(image_path, preserved_path)
+                        attempt_history[-1]["image_file"] = preserved_path.name
+                        attempt_history[-1]["image_url"] = _to_web_path(preserved_path)
+                    fix_reasons = list(missing) + (["skin_tone"] if skin_mismatch else [])
+                    nudge = _nudge_arm2_params(schema, missing, skin_mismatch, ver_report)
+                    yield {
+                        "type": "step_update",
+                        "arm": "arm2",
+                        "id": "verify",
+                        "status": "running",
+                        "detail": f"3D param nudge #{loop_idx + 1} for: {', '.join(fix_reasons)} (gains={nudge['sign_gains']})",
+                    }
+                    render_retry = self.parametric_renderer.render(schema, image_path)
+                    latest_render_res = render_retry
+                    render_step["duration_ms"] = round(render_step["duration_ms"] + render_retry.generation_time_ms, 1)
+                    # Refresh map detail so the GUI shows continuous sliders actually moved
+                    mapped_retry = self.parametric_renderer.map_schema_to_parameters(schema)
+                    active_w_r = [k for k, v in mapped_retry["blendshape_weights"].items() if v > 0]
+                    map_step["detail"] = (
+                        f"{schema.skin_tone.value} • {len(active_w_r)} shapes • "
+                        f"age {mapped_retry.get('age_years', 0):.1f}y • aging x{mapped_retry.get('aging_boost', 1.0):.2f}"
+                    )
+                    ver_report_2, ver_meta_2 = self.verifier.verify_with_meta(
+                        image_path, schema, model_override=active_model, temperature=active_temp
+                    )
+                    ver_meta["duration_ms"] += ver_meta_2["duration_ms"]
+                    ver_meta["total_tokens"] += ver_meta_2["total_tokens"]
+                    ver_meta["raw_text"] = ver_meta_2.get("raw_text", "")
+                    ver_report = ver_report_2
+                    recall = _compute_recall(schema, ver_report)
+                    missing = list(ver_report.get("missing_signs") or [])
+                    skin_mismatch = _has_skin_tone_mismatch(schema, ver_report)
+                    attempt_history.append(
+                        {
+                            "attempt": loop_idx + 2,
+                            "mode": "parametric_3d_retry",
+                            "model": render_retry.metadata.get("model_source"),
+                            "prompt": schema.raw_input,
+                            "image_file": image_path.name,
+                            "image_url": _to_web_path(image_path),
+                            "render_ms": round(render_retry.generation_time_ms, 1),
+                            "error": render_retry.error,
+                            "verification": ver_report,
+                            "recall_label": recall["recall_label"],
+                            "verify_raw_text": ver_meta_2.get("raw_text", ""),
+                            "parametric_overrides": dict(getattr(schema, "parametric_overrides", None) or {}),
+                        }
+                    )
+                    if (not missing and not skin_mismatch) or render_retry.error is not None:
+                        break
+            render_res = latest_render_res
+            glb_path_str = render_res.metadata.get("glb_path")
+            glb_path = Path(glb_path_str) if glb_path_str else None
             verify_step = {
                 "id": "verify",
                 "label": "VLM Verify",
                 "status": "done",
-                "detail": f"{recall['recall_label']} • 0 fixes (deterministic)",
+                "detail": f"{recall['recall_label']} • {fixes_count} 3D nudges",
                 "duration_ms": round(ver_meta["duration_ms"], 1),
                 "tokens": int(ver_meta.get("total_tokens", 0)),
             }
@@ -544,6 +677,7 @@ class GenerationPipeline:
                     "schema": schema.model_dump(),
                     "agent_traces": agent_traces,
                     "render_metadata": render_res.metadata,
+                    "attempt_history": attempt_history,
                     "steps": arm2_steps,
                     "latency_ms": total_ms,
                     "verification": ver_report,
@@ -568,6 +702,7 @@ class GenerationPipeline:
                 "verification": ver_report,
                 "verify_raw_text": ver_meta.get("raw_text", ""),
                 "render_metadata": render_res.metadata,
+                "attempt_history": attempt_history,
                 "metrics": {
                     "time_s": round(total_ms / 1000.0, 2),
                     "tokens": total_tokens,
@@ -575,7 +710,7 @@ class GenerationPipeline:
                     "accuracy_passed": recall["accuracy_passed"],
                     "recall_rate": recall["recall_rate"],
                     "recall_label": recall["recall_label"],
-                    "fixes_before_render": 0,
+                    "fixes_before_render": fixes_count,
                 },
             }
             yield {"type": "arm_complete", "arm": "arm2", "data": arm_results["arm2"]}

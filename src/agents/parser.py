@@ -48,10 +48,15 @@ class ParserAgent:
             "Extract demographic traits and visible facial signs from the given description. "
             "Allowed sign IDs: jaundice, pallor, cyanosis, flushing, periorbital_edema, "
             "diaphoresis, glassy_eyes, ptosis, facial_droop, rhinorrhea, epiphora. "
+            "Age groups: infant (0-2y: baby, newborn, neonate, toddler), child (3-11y), "
+            "adolescent (12-18y: teen, teenager, youth), adult (19-64y), geriatric (65+y: elderly, senior). "
+            "When an exact age is stated (e.g. '78-year-old', '6-month-old', '15yo', '10 months old') "
+            "also output age_years as a float in years (months/12). "
             "Output ONLY valid JSON adhering to the following schema:\n"
             "{\n"
             '  "sex": "female" | "male" | "other",\n'
             '  "age": "infant" | "child" | "adolescent" | "adult" | "geriatric",\n'
+            '  "age_years": number | null,\n'
             '  "skin_tone": "monk_1" to "monk_10",\n'
             '  "signs": [\n'
             '    {"sign": "string", "severity": "mild"|"moderate"|"severe", "region": "string", "laterality": "left"|"right"|"bilateral"|null}\n'
@@ -121,8 +126,10 @@ class ParserAgent:
             "You update an existing clinical patient TraitSchema JSON based on a follow-up edit request. "
             "Preserve unaffected traits and signs. Allowed sign IDs: jaundice, pallor, cyanosis, flushing, "
             "periorbital_edema, diaphoresis, glassy_eyes, ptosis, facial_droop, rhinorrhea, epiphora. "
+            "Age groups: infant (0-2y), child (3-11y), adolescent (12-18y: teen/teenager), adult (19-64y), geriatric (65+y). "
+            "If the edit states an exact age, also set age_years (float years, months/12). "
             "Output ONLY the updated valid JSON matching:\n"
-            '{"sex":"female|male|other","age":"infant|child|adolescent|adult|geriatric",'
+            '{"sex":"female|male|other","age":"infant|child|adolescent|adult|geriatric","age_years":number|null,'
             '"skin_tone":"monk_1..monk_10","signs":[{"sign":"...","severity":"mild|moderate|severe",'
             '"region":"...","laterality":"left|right|bilateral|null"}]}'
         )
@@ -176,10 +183,19 @@ class ParserAgent:
 
         updated = current_schema.model_copy(
             update={
-                "sex": delta.sex if any(w in lower for w in ("male", "female", "man", "woman")) else current_schema.sex,
-                "age": delta.age if any(w in lower for w in ("elderly", "geriatric", "child", "adult")) else current_schema.age,
+                "sex": delta.sex if any(w in lower for w in ("male", "female", "man", "woman", "boy", "girl")) else current_schema.sex,
+                "age": delta.age if (
+                    delta.age_years is not None
+                    or any(w in lower for w in (
+                        "infant", "baby", "newborn", "toddler", "child", "kid", "boy", "girl",
+                        "adolescent", "teen", "youth", "adult", "elderly", "geriatric",
+                        "senior", "old", "year", "month",
+                    ))
+                ) else current_schema.age,
+                "age_years": delta.age_years if delta.age_years is not None else current_schema.age_years,
                 "skin_tone": delta.skin_tone if "monk" in lower else current_schema.skin_tone,
                 "signs": merged_signs,
+                "parametric_overrides": dict(current_schema.parametric_overrides or {}),
                 "raw_input": f"{current_schema.raw_input or ''} | edit: {instruction}".strip(" |"),
             }
         )
@@ -193,6 +209,58 @@ class ParserAgent:
             "model": "rule-based-fallback",
         }
 
+    @staticmethod
+    def _extract_age_years(text: str) -> Optional[float]:
+        """Extract an exact numeric age in years (months/12) from free text."""
+        lower = text.lower()
+        # Months first (e.g. "6-month-old", "10 months old", "8mo")
+        m_month = re.search(r"(\d+(?:\.\d+)?)\s*-?\s*months?(?:\s*-?\s*old)?\b", lower)
+        if m_month:
+            try:
+                return round(float(m_month.group(1)) / 12.0, 3)
+            except ValueError:
+                pass
+        m_mo = re.search(r"(\d+(?:\.\d+)?)\s*mo\b", lower)
+        if m_mo and "month" not in lower:
+            # Ambiguous "mo" — only trust when paired with old/baby/infant context
+            if any(w in lower for w in ("old", "baby", "infant", "newborn", "neonate")):
+                try:
+                    return round(float(m_mo.group(1)) / 12.0, 3)
+                except ValueError:
+                    pass
+        # Years (e.g. "78-year-old", "78 yo", "78 y/o", "15yo", "7 years old")
+        m_year = re.search(
+            r"(\d+(?:\.\d+)?)\s*(?:-?\s*year[-\s]*old|y\.?o\.?|yold|years?\s*old|\byears?\b|\byo\b|\byr\b)",
+            lower,
+        )
+        if m_year:
+            try:
+                return float(m_year.group(1))
+            except ValueError:
+                pass
+        # Bare "15yo" without space
+        m_yo = re.search(r"\b(\d{1,3})\s*yo\b", lower)
+        if m_yo:
+            try:
+                return float(m_yo.group(1))
+            except ValueError:
+                pass
+        if any(w in lower for w in ("newborn", "neonate")):
+            return 0.1
+        return None
+
+    @staticmethod
+    def _age_group_from_years(age_years: float) -> AgeGroup:
+        if age_years < 2.0:
+            return AgeGroup.INFANT
+        if age_years < 12.0:
+            return AgeGroup.CHILD
+        if age_years < 19.0:
+            return AgeGroup.ADOLESCENT
+        if age_years < 65.0:
+            return AgeGroup.ADULT
+        return AgeGroup.GERIATRIC
+
     def _heuristic_parse(self, text: str) -> TraitSchema:
         """Rule-based offline fallback for rapid testing and unit tests."""
         lower = text.lower()
@@ -201,11 +269,27 @@ class ParserAgent:
             return bool(re.search(rf"\b{re.escape(word)}\b", lower))
 
         sex = Sex.FEMALE if any(has_word(w) for w in ["female", "woman", "girl", "she", "her"]) else Sex.MALE
-        age = AgeGroup.ADULT
-        if any(has_word(w) for w in ["elderly", "old", "geriatric", "senior"]):
+        if has_word("male") or has_word("man") or has_word("boy") or has_word("his") or has_word("he"):
+            # Explicit male tokens win unless a female token is clearly the subject
+            if not any(has_word(w) for w in ["female", "woman", "she", "her"]):
+                sex = Sex.MALE
+
+        age_years = self._extract_age_years(text)
+        if age_years is not None:
+            age = self._age_group_from_years(age_years)
+        elif any(has_word(w) for w in ["infant", "baby", "babies", "newborn", "neonate", "neonatal", "toddler"]):
+            age = AgeGroup.INFANT
+        elif any(has_word(w) for w in ["adolescent", "teen", "teens", "teenager", "teenagers", "youth"]):
+            age = AgeGroup.ADOLESCENT
+        elif any(has_word(w) for w in ["elderly", "geriatric", "senior", "seniors", "aged"]):
             age = AgeGroup.GERIATRIC
-        elif any(has_word(w) for w in ["child", "kid", "boy", "girl", "pediatric"]):
+        elif has_word("old") and not re.search(r"\d+\s*-?\s*(year|month|mo|yo|y\.?o)", lower):
+            # Bare "old" (e.g. "old man") implies geriatric; numeric ages handled above
+            age = AgeGroup.GERIATRIC
+        elif any(has_word(w) for w in ["child", "children", "kid", "kids", "boy", "girl", "pediatric", "paediatric", "schoolgirl", "schoolboy"]):
             age = AgeGroup.CHILD
+        else:
+            age = AgeGroup.ADULT
 
         skin_tone = MonkSkinTone(settings.default_skin_tone)
         monk_match = re.search(r"\bmonk[\s_-]?(10|[1-9])\b", lower)
@@ -246,6 +330,7 @@ class ParserAgent:
         return TraitSchema(
             sex=sex,
             age=age,
+            age_years=age_years,
             skin_tone=skin_tone,
             signs=signs,
             source="description",

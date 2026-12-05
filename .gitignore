@@ -3,6 +3,7 @@
 venv/
 ENV/
 env/
+thesis/
 
 # Python cache
 __pycache__/

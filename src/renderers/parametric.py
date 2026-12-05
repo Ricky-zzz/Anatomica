@@ -97,6 +97,28 @@ class ParametricRenderer(BaseRenderer):
 
         base_albedo = monk_palette.get(schema.skin_tone.value, (214, 163, 124))
 
+        overrides = dict(getattr(schema, "parametric_overrides", None) or {})
+        sign_gains: Dict[str, float] = dict(overrides.get("sign_gains") or {})
+        skin_tone_shift = float(overrides.get("skin_tone_shift", 0.0))
+        aging_boost = float(overrides.get("aging_boost", 1.0))
+        dimorphism_boost = float(overrides.get("dimorphism_boost", 1.0))
+        # Clamp retry nudges to sane thesis-defensible ranges
+        skin_tone_shift = float(np.clip(skin_tone_shift, -3.0, 3.0))
+        aging_boost = float(np.clip(aging_boost, 0.5, 2.0))
+        dimorphism_boost = float(np.clip(dimorphism_boost, 0.5, 2.0))
+
+        if skin_tone_shift != 0.0:
+            # Positive shift = darker (toward higher Monk numbers), negative = lighter.
+            base_albedo = tuple(
+                int(np.clip(c - skin_tone_shift * 14.0, 0, 255)) for c in base_albedo
+            )
+
+        def _gain(sign_id: str) -> float:
+            try:
+                return float(np.clip(float(sign_gains.get(sign_id, 1.0)), 0.2, 2.5))
+            except Exception:
+                return 1.0
+
         material_tints = {
             "sclera_tint_yellow": 0.0,
             "skin_tint_yellow": 0.0,
@@ -119,7 +141,8 @@ class ParametricRenderer(BaseRenderer):
         }
 
         for s in schema.signs:
-            intensity = 0.35 if s.severity.value == "mild" else (0.65 if s.severity.value == "moderate" else 0.95)
+            base_intensity = 0.35 if s.severity.value == "mild" else (0.65 if s.severity.value == "moderate" else 0.95)
+            intensity = float(np.clip(base_intensity * _gain(s.sign), 0.0, 1.5))
 
             if s.sign == "jaundice":
                 material_tints["sclera_tint_yellow"] = max(material_tints["sclera_tint_yellow"], intensity)
@@ -163,6 +186,8 @@ class ParametricRenderer(BaseRenderer):
             elif s.sign == "periorbital_edema":
                 blendshape_weights["periorbital_edema"] = intensity
 
+        age_years = self._resolve_age_years(schema)
+
         return {
             "base_albedo_rgb": base_albedo,
             "material_tints": material_tints,
@@ -170,7 +195,80 @@ class ParametricRenderer(BaseRenderer):
             "shape_identity_dim": 100,
             "expression_dim": 50,
             "demographic": {"sex": schema.sex.value, "age": schema.age.value},
+            "age_years": age_years,
+            "aging_boost": aging_boost,
+            "dimorphism_boost": dimorphism_boost,
+            "skin_tone_shift": skin_tone_shift,
+            "sign_gains": sign_gains,
         }
+
+    # ------------------------------------------------------------------
+    # Demographic helpers (continuous age + maturity curves)
+    # ------------------------------------------------------------------
+    AGE_DEFAULT_YEARS = {
+        "infant": 0.8,
+        "child": 7.0,
+        "adolescent": 15.0,
+        "adult": 35.0,
+        "geriatric": 76.0,
+    }
+
+    def _resolve_age_years(self, schema: TraitSchema) -> float:
+        try:
+            v = getattr(schema, "age_years", None)
+            if v is not None:
+                return float(np.clip(float(v), 0.0, 100.0))
+        except Exception:
+            pass
+        return float(self.AGE_DEFAULT_YEARS.get(schema.age.value, 35.0))
+
+    @staticmethod
+    def _maturity_factor(age_years: float) -> float:
+        """Anatomical sexual-dimorphism maturity 0..1 (babies show almost no adult bone traits)."""
+        anchors = [
+            (0.0, 0.05), (1.0, 0.08), (2.0, 0.12), (6.0, 0.25),
+            (10.0, 0.42), (12.0, 0.55), (15.0, 0.75), (18.0, 0.95),
+            (25.0, 1.0), (60.0, 1.0), (75.0, 0.90), (90.0, 0.80),
+        ]
+        a = float(age_years)
+        if a <= anchors[0][0]:
+            return anchors[0][1]
+        for (x0, y0), (x1, y1) in zip(anchors[:-1], anchors[1:]):
+            if a <= x1:
+                t = (a - x0) / max(x1 - x0, 1e-6)
+                return float(y0 + t * (y1 - y0))
+        return anchors[-1][1]
+
+    @staticmethod
+    def _geriatric_factor(age_years: float, age_label: str) -> float:
+        """Structural-aging strength: 0 below ~45y, ramps to ~1 at 75y, up to ~1.4 at 90y."""
+        if age_label == "geriatric" and age_years < 50.0:
+            # Explicit geriatric label without numeric age still ages fully
+            base = 1.0
+        else:
+            a = float(age_years)
+            if a < 45.0:
+                base = 0.0
+            elif a < 60.0:
+                base = (a - 45.0) / 15.0 * 0.45
+            elif a < 75.0:
+                base = 0.45 + (a - 60.0) / 15.0 * 0.55
+            else:
+                base = 1.0 + min((a - 75.0) / 15.0, 1.0) * 0.4
+            if age_label == "geriatric":
+                base = max(base, 1.0)
+        return float(base)
+
+    @staticmethod
+    def _iris_radius_factor(age_label: str, age_years: float) -> float:
+        """Neotenous eyes: infants read clearly larger relative to the eye opening."""
+        table = {"infant": 0.52, "child": 0.48, "adolescent": 0.46, "adult": 0.44, "geriatric": 0.42}
+        base = table.get(age_label, 0.44)
+        if age_years < 2.0:
+            base = 0.52
+        elif age_years < 6.0:
+            base = 0.50
+        return float(base)
 
     @staticmethod
     def _color_mesh(mesh: Any, rgba: np.ndarray) -> Any:
@@ -264,26 +362,89 @@ class ParametricRenderer(BaseRenderer):
         new_faces = np.vstack([faces, np.asarray(cap_faces, dtype=np.int64)])
         return new_verts, new_faces, new_colors
 
+    def _create_hair_lock(
+        self,
+        top: np.ndarray,
+        bottom: np.ndarray,
+        radius_top: float,
+        radius_bottom: float,
+        out_z: float = 0.012,
+    ) -> Any:
+        """Tapered frontal side-framing hair lock (tube from temple down past the jaw)."""
+        import trimesh
+
+        n_pts, n_ring = 8, 8
+        centers = np.linspace(np.asarray(top, dtype=np.float64), np.asarray(bottom, dtype=np.float64), n_pts)
+        radii = np.linspace(radius_top, radius_bottom, n_pts)
+        ring_angles = np.linspace(0.0, 2.0 * np.pi, n_ring, endpoint=False)
+        tube_verts: List[List[float]] = []
+        for pt, rad in zip(centers, radii):
+            for ang in ring_angles:
+                tube_verts.append([pt[0] + rad * np.cos(ang) * 0.7, pt[1] + rad * np.sin(ang), pt[2] + out_z + rad * np.cos(ang) * 0.4])
+        tube_faces: List[List[int]] = []
+        for i in range(n_pts - 1):
+            for j in range(n_ring):
+                jn = (j + 1) % n_ring
+                a, b = i * n_ring + j, i * n_ring + jn
+                c, d = (i + 1) * n_ring + j, (i + 1) * n_ring + jn
+                tube_faces.append([a, c, d])
+                tube_faces.append([a, d, b])
+        return trimesh.Trimesh(vertices=np.array(tube_verts), faces=np.array(tube_faces), process=False)
+
     def _build_flame_hair(
         self,
         verts: np.ndarray,
         faces: np.ndarray,
         masks: Dict[str, np.ndarray],
         schema: TraitSchema,
+        age_years: float = 35.0,
     ) -> List[Tuple[str, Any]]:
-        """Build flush, gap-free stylized hair cap (+ soft female side locks) over FLAME scalp."""
+        """Frontal-visible hair archetypes: hairline shape, crown volume, and side framing read in 2D."""
         import trimesh
 
-        if schema.age.value == "infant" or "scalp" not in masks:
+        if "scalp" not in masks:
             return []
+        age_label = schema.age.value
+        # Infants keep a nearly bare crown so the neotenous forehead/cranium dominates
+        if age_label == "infant" and age_years < 1.5:
+            return []
+        is_female = schema.sex.value == "female"
+        is_other = schema.sex.value == "other"
+        is_geriatric = age_label == "geriatric" or age_years >= 65.0
 
         exclude = set()
         for key in ("face", "forehead", "left_ear", "right_ear", "neck"):
             if key in masks:
                 exclude.update(masks[key].tolist())
-        hair_verts_set = set(masks["scalp"].tolist()) - exclude
+        scalp_ids = masks["scalp"]
+        scalp_verts = verts[scalp_ids]
+        keep_mask = np.ones(len(scalp_ids), dtype=bool)
+        # Geriatric male: receding M-shaped frontotemporal hairline + thinner crown (POST-SCALE coords)
+        if (not is_female and not is_other) and is_geriatric:
+            for i, vid in enumerate(scalp_ids):
+                x, y, z = float(verts[int(vid), 0]), float(verts[int(vid), 1]), float(verts[int(vid), 2])
+                # Recede frontotemporal temples (front hemisphere z > -0.05)
+                if z > -0.05 and 0.36 < y < 0.76 and 0.16 < abs(x) < 0.44:
+                    if abs(x) > 0.24 or y > 0.52:
+                        keep_mask[i] = False
+                # Thinning front-crown window
+                if z > -0.10 and y > 0.74 and abs(x) < 0.20:
+                    keep_mask[i] = False
+        # Geriatric female: keep crown volume, soften temples only slightly
+        elif is_female and is_geriatric:
+            for i, vid in enumerate(scalp_ids):
+                x, y, z = float(verts[int(vid), 0]), float(verts[int(vid), 1]), float(verts[int(vid), 2])
+                if z > 0.0 and 0.44 < y < 0.68 and abs(x) > 0.36:
+                    keep_mask[i] = False
+        # Adult/child male: squared frontotemporal hairline
+        elif not is_female and not is_other:
+            for i, vid in enumerate(scalp_ids):
+                x, y, z = float(verts[int(vid), 0]), float(verts[int(vid), 1]), float(verts[int(vid), 2])
+                if z > 0.0 and 0.38 < y < 0.64 and abs(x) > 0.30:
+                    keep_mask[i] = False
+        kept_scalp = set(scalp_ids[keep_mask].tolist()) - exclude
         hair_faces = np.array(
-            [tri for tri in faces if all(int(idx) in hair_verts_set for idx in tri)],
+            [tri for tri in faces if all(int(idx) in kept_scalp for idx in tri)],
             dtype=np.int64,
         )
         if len(hair_faces) == 0:
@@ -293,12 +454,9 @@ class ParametricRenderer(BaseRenderer):
         local_faces = inverse.reshape(-1, 3)
         hv = verts[unique_v].copy()
 
-        # Keep hairline boundary flush against scalp so no air gap appears around temples
         tmp = trimesh.Trimesh(vertices=hv, faces=local_faces, process=False)
         b_rows = trimesh.grouping.group_rows(tmp.edges_sorted, require_count=1)
         boundary_local = set(tmp.edges_sorted[b_rows].ravel().tolist()) if len(b_rows) > 0 else set()
-
-        # Find 1-ring neighbors of boundary to smooth the transition from hairline to crown
         ring1_local = set()
         for tri in local_faces:
             t_list = [int(x) for x in tri]
@@ -311,35 +469,64 @@ class ParametricRenderer(BaseRenderer):
         norms = np.maximum(np.linalg.norm(dirs, axis=1, keepdims=True), 1e-6)
         unit_dirs = dirs / norms
 
-        is_female = schema.sex.value == "female"
-        max_offset = 0.030 if is_female else 0.020
+        # Crown volume by archetype (frontal silhouette cue)
+        if age_label == "infant":
+            max_offset = 0.006
+        elif is_geriatric and not is_female:
+            max_offset = 0.014
+        elif is_female:
+            max_offset = 0.034
+        elif is_other:
+            max_offset = 0.026
+        else:
+            max_offset = 0.022
         offsets = np.full(len(hv), max_offset, dtype=np.float64)
         for idx in boundary_local:
             offsets[idx] = 0.002
         for idx in ring1_local:
             offsets[idx] = max_offset * 0.55
-
         hv += unit_dirs * offsets[:, None]
-        hair_rgb = (182, 184, 190) if schema.age.value == "geriatric" else (52, 38, 32)
+        hair_rgb = (176, 178, 184) if is_geriatric else ((58, 44, 36) if is_female or is_other else (46, 34, 28))
 
         parts: List[Tuple[str, Any]] = []
         cap_mesh = trimesh.Trimesh(vertices=hv, faces=local_faces, process=False)
         self._color_mesh(cap_mesh, (*hair_rgb, 255))
         parts.append(("flame_hair_cap", cap_mesh))
 
-        if is_female:
-            # Sleek pulled-back low bun behind the occiput (keeps ears/jaw/neck unobscured)
+        # Frontal side-framing locks (visible at z > -0.2, beside jaw/neck)
+        # NOTE: verts are post-scale/centered (eyes x=±0.22, ears x=±0.54,
+        # face y -1.3..+0.64, scalp top +0.94). Locks must sit at x≈±0.40
+        # outside the eye region to read as hair in frontal 512px.
+        if is_female and age_label in ("child", "adolescent", "adult", "geriatric"):
+            for side in (1.0, -1.0):
+                top = np.array([side * 0.390, 0.280, 0.070])
+                bot_y = -0.300 if not is_geriatric else -0.220
+                bottom = np.array([side * 0.410, bot_y, -0.030])
+                lock = self._create_hair_lock(top, bottom, 0.065, 0.040)
+                self._color_mesh(lock, (*hair_rgb, 255))
+                parts.append((f"flame_hair_lock_{'left' if side > 0 else 'right'}", lock))
+            # High visible crown bun peeks above the head in frontal view (geriatric/adult female)
+            # NOTE: verts are already centered (head top ~+0.55 after neutral_scale);
+            # bun Y must clear that in frontal 512px or it stays hidden behind scalp.
             bun = trimesh.creation.icosphere(subdivisions=3, radius=1.0)
             bv = bun.vertices.copy()
-            bv[:, 0] *= 0.25
+            bv[:, 0] *= 0.24
             bv[:, 1] *= 0.24
             bv[:, 2] *= 0.20
-            bv[:, 1] -= 0.04
-            bv[:, 2] -= 0.86
+            bv[:, 1] += 1.06 if is_geriatric else 1.04
+            bv[:, 2] -= 0.15
             bun.vertices = bv
             self._color_mesh(bun, (*hair_rgb, 255))
             parts.append(("flame_hair_bun", bun))
-
+        elif not is_female and not is_other and age_label in ("child", "adolescent", "adult"):
+            # Short tapered sideburns (frontal temporal framing for males).
+            # Pushed proud of the scalp cap (cap offset ≤0.022) so they read in frontal 512px.
+            for side in (1.0, -1.0):
+                top = np.array([side * 0.412, 0.150, 0.100])
+                bottom = np.array([side * 0.418, -0.100, 0.070])
+                burn = self._create_hair_lock(top, bottom, 0.045, 0.030)
+                self._color_mesh(burn, (*hair_rgb, 255))
+                parts.append((f"flame_hair_sideburn_{'left' if side > 0 else 'right'}", burn))
         return parts
 
     def _create_smooth_brow_arch(
@@ -350,6 +537,8 @@ class ParametricRenderer(BaseRenderer):
         er_top_y: float,
         droop_w: float,
         is_female: bool,
+        thin_factor: float = 1.0,
+        lift_boost: float = 0.0,
     ) -> Any:
         """Sweep a continuous smooth tapered brow arch fitted cleanly onto FLAME's brow ridge."""
         import trimesh
@@ -357,9 +546,9 @@ class ParametricRenderer(BaseRenderer):
         n_pts = 11
         n_ring = 10
         xs = np.linspace(eb_center[0] - 1.28 * eb_radius, eb_center[0] + 1.28 * eb_radius, n_pts)
-        arch_lift = 0.022 if is_female else 0.010
-        thick_x = 0.011 if is_female else 0.015
-        thick_y = 0.012 if is_female else 0.017
+        arch_lift = (0.022 if is_female else 0.010) + float(lift_boost)
+        thick_x = (0.011 if is_female else 0.015) * float(thin_factor)
+        thick_y = (0.012 if is_female else 0.017) * float(thin_factor)
 
         front_mask = verts[:, 2] > (eb_center[2] - 0.02)
         front_verts = verts[front_mask] if np.any(front_mask) else verts
@@ -430,10 +619,18 @@ class ParametricRenderer(BaseRenderer):
         eye_reg_r_idx: np.ndarray,
         weights: Dict[str, float],
         schema: TraitSchema,
+        age_years: float = 35.0,
     ) -> None:
-        """Add smooth continuous eyebrow arches over FLAME eye regions for sex/age/droop cues."""
+        """Smooth brow arches with sex/age cues: faint sparse infant, thick male, arched female, gray thin geriatric."""
         is_female = schema.sex.value == "female"
-        brow_rgb = (162, 164, 170) if schema.age.value == "geriatric" else (46, 33, 27)
+        is_infant = schema.age.value == "infant" or age_years < 3.0
+        is_geriatric = schema.age.value == "geriatric" or age_years >= 65.0
+        if is_infant:
+            brow_rgb = (150, 120, 105)
+        elif is_geriatric:
+            brow_rgb = (168, 168, 172)
+        else:
+            brow_rgb = (52, 36, 30) if is_female else (40, 29, 24)
 
         for side_name, eb_idx, er_idx, droop_key in [
             ("left", eyeball_l_idx, eye_reg_l_idx, "facial_droop_left"),
@@ -447,7 +644,9 @@ class ParametricRenderer(BaseRenderer):
             droop_w = weights.get(droop_key, 0.0)
 
             brow = self._create_smooth_brow_arch(
-                verts, eb_center, eb_radius, er_top_y, droop_w, is_female
+                verts, eb_center, eb_radius, er_top_y, droop_w, is_female,
+                thin_factor=0.45 if is_infant else (0.7 if is_geriatric else 1.0),
+                lift_boost=-0.008 if is_infant else (0.004 if is_geriatric else 0.0),
             )
             self._color_mesh(brow, (*brow_rgb, 255))
             scene.add_geometry(brow, node_name=f"brow_{side_name}")
@@ -524,6 +723,180 @@ class ParametricRenderer(BaseRenderer):
                 self._color_mesh(drop, (186, 232, 255, 255))
                 scene.add_geometry(drop, node_name=f"epiphora_{side_name}_drop_{d_i}")
 
+    def _apply_dimorphic_sculpt(
+        self,
+        verts: np.ndarray,
+        masks: Dict[str, np.ndarray],
+        sex: str,
+        maturity: float,
+        dimorphism_boost: float,
+    ) -> np.ndarray:
+        """Multi-PC + anatomical region sculpt for male/female bone structure (age-gated).
+
+        Tuned for frontal 512px readability (pre-oral): ~2x jaw/chin/brow vs
+        naive PCA so adult M/F separate clearly in silhouette + shading.
+        Still CPU, deterministic, single neutral template.
+
+        COORDINATES ARE POST-SCALE (head height 2.25, eyes x=±0.22/y=0.17,
+        lips x=±0.20/y=-0.30, ears x=±0.54). Do NOT use native FLAME units here.
+        """
+        strength = float(np.clip(maturity * dimorphism_boost, 0.0, 1.2))
+        if strength <= 0.01:
+            return verts
+        direction = 1.0 if sex == "male" else (-1.0 if sex == "female" else 0.0)
+        if direction == 0.0:
+            # 'other': keep neutral, add very slight softening for inclusivity
+            return verts
+        face_idx = masks.get("face", np.array([], dtype=np.int64))
+        forehead_idx = masks.get("forehead", np.array([], dtype=np.int64))
+        nose_idx = masks.get("nose", np.array([], dtype=np.int64))
+        lips_idx = masks.get("lips", np.array([], dtype=np.int64))
+        neck_idx = masks.get("neck", np.array([], dtype=np.int64))
+        # Jaw width / gonial angle (scaled: jaw angle x≈±0.35, y≈-0.22)
+        jaw_w = np.exp(-(((np.abs(verts[:, 0]) - 0.350) / 0.140) ** 2 + ((verts[:, 1] + 0.220) / 0.180) ** 2))
+        jaw_w *= (verts[:, 2] > -0.60).astype(np.float64)
+        verts[:, 0] += direction * strength * 0.068 * jaw_w * np.sign(verts[:, 0])
+        # Chin height/squareness (scaled: chin y≈-0.55 below lips y=-0.30)
+        chin_w = np.exp(-((verts[:, 0] / 0.120) ** 2 + ((verts[:, 1] + 0.550) / 0.150) ** 2))
+        verts[:, 1] -= direction * strength * 0.038 * chin_w
+        verts[:, 2] += direction * strength * 0.022 * chin_w
+        # Brow bossing (scaled: ridge above eyes, y≈0.28, x≈±0.22)
+        brow_w = np.exp(-(((np.abs(verts[:, 0]) - 0.220) / 0.120) ** 2 + ((verts[:, 1] - 0.280) / 0.070) ** 2))
+        verts[:, 2] += direction * strength * 0.030 * brow_w
+        # Cheekbone: male flatter/wider, female softer/rounder (subtle Z + X)
+        cheek_w = np.exp(-(((np.abs(verts[:, 0]) - 0.330) / 0.100) ** 2 + ((verts[:, 1] - 0.020) / 0.120) ** 2))
+        verts[:, 0] += direction * strength * 0.018 * cheek_w * np.sign(verts[:, 0])
+        verts[:, 2] += direction * strength * 0.008 * cheek_w
+        # Nasal bridge breadth (post-scale nose y spans ~-0.13..+0.25)
+        if len(nose_idx) > 0:
+            nw = np.exp(-((verts[nose_idx, 1] - 0.04) / 0.14) ** 2)
+            verts[nose_idx, 0] += direction * strength * 0.022 * nw * np.sign(verts[nose_idx, 0])
+            verts[nose_idx, 2] += direction * strength * 0.008 * nw
+        # Lip fullness inverse (female fuller)
+        if len(lips_idx) > 0:
+            verts[lips_idx, 2] -= direction * strength * 0.014
+        # Neck / sternocleidomastoid thickness
+        if len(neck_idx) > 0:
+            verts[neck_idx, 0] += direction * strength * 0.036 * np.sign(verts[neck_idx, 0])
+            verts[neck_idx, 2] += direction * strength * 0.014
+        return verts
+
+    def _apply_neoteny_sculpt(
+        self,
+        verts: np.ndarray,
+        masks: Dict[str, np.ndarray],
+        age_years: float,
+        age_label: str,
+    ) -> np.ndarray:
+        """Pediatric neoteny: big cranium/forehead dome, short round lower face, button nose.
+
+        Amplified pre-oral so infant/child read instantly in frontal 512px:
+        larger cranium-to-face ratio, rounder cheeks, shorter chin.
+        POST-SCALE coords (head y -1.31..+0.94, chin bottom ≈-1.31, scalp top +0.94).
+        """
+        if age_label not in ("infant", "child", "adolescent") and age_years >= 19.0:
+            return verts
+        # Neoteny strength 1.0 infant -> 0.55 child -> 0.25 adolescent
+        if age_years < 2.0 or age_label == "infant":
+            s = 1.0
+        elif age_years < 12.0 or age_label == "child":
+            s = 0.60
+        else:
+            s = 0.30
+        # Expand upper neurocranium / forehead dome (dome y > 0.15)
+        upper_w = np.clip((verts[:, 1] - 0.15) / 0.45, 0.0, 1.0) ** 1.5
+        verts[:, 1] += s * 0.048 * upper_w
+        verts[:, 0] *= (1.0 + s * 0.095 * upper_w)
+        verts[:, 2] += s * 0.018 * upper_w
+        # Vertically compress lower third (chin y < -0.15)
+        lower_w = np.clip((-0.15 - verts[:, 1]) / 0.50, 0.0, 1.0)
+        verts[:, 1] += s * 0.085 * lower_w
+        # Buccal fat pads (chubby cheeks, scaled: x≈±0.28, y≈-0.15)
+        cheek_w = np.exp(-(((np.abs(verts[:, 0]) - 0.280) / 0.140) ** 2 + ((verts[:, 1] + 0.150) / 0.150) ** 2))
+        verts[:, 2] += s * 0.038 * cheek_w
+        verts[:, 0] += s * 0.016 * cheek_w * np.sign(verts[:, 0])
+        # Shorten/soften chin (scaled: chin y≈-0.55)
+        chin_w = np.exp(-((verts[:, 0] / 0.140) ** 2 + ((verts[:, 1] + 0.550) / 0.180) ** 2))
+        verts[:, 1] += s * 0.034 * chin_w
+        verts[:, 2] -= s * 0.013 * chin_w
+        # Button nose: shorter, upturned tip (post-scale nose tip y ~ -0.13..0.0)
+        nose_idx = masks.get("nose", np.array([], dtype=np.int64))
+        if len(nose_idx) > 0:
+            tip_w = np.clip((0.02 - verts[nose_idx, 1]) / 0.14, 0.0, 1.0)
+            verts[nose_idx, 1] += s * 0.026 * tip_w
+            verts[nose_idx, 2] -= s * 0.015 * tip_w
+        return verts
+
+    def _apply_geriatric_sculpt(
+        self,
+        verts: np.ndarray,
+        v_colors: np.ndarray,
+        masks: Dict[str, np.ndarray],
+        geriatric_strength: float,
+    ) -> np.ndarray:
+        """Structural aging: jowls, tear troughs, nasolabial/marionette grooves, forehead furrows.
+
+        Amplified pre-oral: deeper folds + stronger vertex-color shading so
+        geriatric reads in frontal 512px without GPU/normal maps.
+        POST-SCALE coords (lips y=-0.30, mouth corners x=±0.20, eyes y=0.17).
+        """
+        g = float(np.clip(geriatric_strength, 0.0, 1.4))
+        if g <= 0.02:
+            return verts
+        # Jowl sag along lower jaw border (scaled: x≈±0.33, y≈-0.42)
+        jowl_w = np.exp(-(((np.abs(verts[:, 0]) - 0.330) / 0.120) ** 2 + ((verts[:, 1] + 0.420) / 0.120) ** 2))
+        verts[:, 1] -= g * 0.040 * jowl_w
+        verts[:, 2] -= g * 0.015 * jowl_w
+        v_colors[:, :3] -= (g * 10.0 * jowl_w)[:, None] * np.array([1.0, 0.9, 0.85])
+        # Sub-malar hollowing (cheek volume loss above jowl, scaled: x≈±0.30, y≈-0.15)
+        hollow_w = np.exp(-(((np.abs(verts[:, 0]) - 0.300) / 0.100) ** 2 + ((verts[:, 1] + 0.150) / 0.100) ** 2))
+        verts[:, 2] -= g * 0.018 * hollow_w
+        v_colors[:, :3] -= (g * 8.0 * hollow_w)[:, None] * np.array([1.0, 0.9, 0.85])
+        # Nasolabial grooves (ala x≈±0.10/y≈-0.10 -> mouth corner x≈±0.20/y≈-0.30)
+        for side in (1.0, -1.0):
+            nl = np.exp(-(((verts[:, 0] - side * 0.150) / 0.060) ** 2 + ((verts[:, 1] + 0.200 - (np.abs(verts[:, 0]) - 0.150) * 0.6) / 0.110) ** 2))
+            nl *= ((np.abs(verts[:, 0]) > 0.060) & (np.abs(verts[:, 0]) < 0.300) & (verts[:, 1] > -0.360) & (verts[:, 1] < 0.020)).astype(np.float64)
+            verts[:, 2] -= g * 0.022 * nl
+            v_colors[:, :3] -= (g * 32.0 * nl)[:, None] * np.array([1.0, 0.9, 0.85])
+            # Marionette lines (mouth corner x≈±0.20/y≈-0.32 -> chin)
+            mar = np.exp(-(((verts[:, 0] - side * 0.220) / 0.045) ** 2 + ((verts[:, 1] + 0.450) / 0.100) ** 2))
+            verts[:, 2] -= g * 0.017 * mar
+            v_colors[:, :3] -= (g * 28.0 * mar)[:, None] * np.array([1.0, 0.9, 0.85])
+        # Tear troughs / under-eye bags + Crow's feet corners (POST-SCALE eye region coords)
+        eye_l = masks.get("left_eye_region", np.array([], dtype=np.int64))
+        eye_r = masks.get("right_eye_region", np.array([], dtype=np.int64))
+        for er_idx in (eye_l, eye_r):
+            if len(er_idx) == 0:
+                continue
+            ev = verts[er_idx]
+            cy = float(ev[:, 1].mean())
+            cx = float(ev[:, 0].mean())
+            trough = np.exp(-(((ev[:, 1] - (cy - 0.065)) / 0.035) ** 2))
+            verts[er_idx, 2] -= g * 0.010 * trough
+            v_colors[er_idx, :3] -= (g * 20.0 * trough)[:, None] * np.array([1.0, 0.85, 0.8])
+            crows = np.exp(-(((np.abs(ev[:, 0]) - (abs(cx) + 0.110)) / 0.045) ** 2 + ((ev[:, 1] - cy) / 0.050) ** 2))
+            v_colors[er_idx, :3] -= (g * 16.0 * crows)[:, None] * np.array([1.0, 0.9, 0.85])
+        # Forehead furrows (scaled: forehead y≈0.35..0.60, face top 0.64) + glabellar 11s
+        fh_idx = masks.get("forehead", np.array([], dtype=np.int64))
+        if len(fh_idx) > 0:
+            fh = verts[fh_idx]
+            furrow = np.zeros(len(fh_idx))
+            for fy in (0.400, 0.470, 0.540):
+                furrow += np.exp(-((fh[:, 1] - fy) / 0.022) ** 2) * (np.abs(fh[:, 0]) < 0.260)
+            glabella = np.exp(-((np.abs(fh[:, 0]) - 0.060) / 0.035) ** 2 - ((fh[:, 1] - 0.300) / 0.060) ** 2)
+            verts[fh_idx, 2] -= g * 0.008 * np.clip(furrow + 0.8 * glabella, 0.0, 1.5)
+            v_colors[fh_idx, :3] -= (g * 22.0 * np.clip(furrow + 0.8 * glabella, 0.0, 1.5))[:, None] * np.array([1.0, 0.92, 0.88])
+        # Lip thinning + nose tip broadening
+        lips_idx = masks.get("lips", np.array([], dtype=np.int64))
+        if len(lips_idx) > 0:
+            verts[lips_idx, 1] *= (1.0 - g * 0.06)
+            verts[lips_idx, 2] -= g * 0.003
+        nose_idx = masks.get("nose", np.array([], dtype=np.int64))
+        if len(nose_idx) > 0:
+            tip = np.clip((0.0 - verts[nose_idx, 1]) / 0.08, 0.0, 1.0)
+            verts[nose_idx, 0] += g * 0.005 * tip * np.sign(verts[nose_idx, 0])
+        return verts
+
     def _build_flame_scene(self, flame_file: Path, schema: TraitSchema, params: Dict[str, Any]):
         """Load official FLAME 2023 Open pickle + vertex masks and apply deterministic clinical traits."""
         import trimesh
@@ -537,22 +910,29 @@ class ParametricRenderer(BaseRenderer):
         shapedirs = np.asarray(flame_data["shapedirs"], dtype=np.float64)
 
         verts = v_template.copy()
-        # Apply demographic shape betas on shape PCs (0..299); keep expression PCs (300..399) untouched
+        # Demographic shape betas on shape PCs (0..299); expression PCs (300..399) stay neutral.
+        # Main gender/age read comes from anatomical sculpt below; betas add subtle identity variance.
+        age_years = float(params.get("age_years", self._resolve_age_years(schema)))
+        maturity = float(np.clip(self._maturity_factor(age_years) * float(params.get("dimorphism_boost", 1.0)), 0.0, 1.2))
+        geriatric_strength = float(self._geriatric_factor(age_years, schema.age.value) * float(params.get("aging_boost", 1.0)))
         betas = np.zeros(min(shapedirs.shape[-1], 300), dtype=np.float64)
         if schema.sex.value == "male":
-            betas[0] = 0.9
+            betas[2] = 0.12 * maturity
         elif schema.sex.value == "female":
-            betas[0] = -1.1
-        if schema.age.value == "geriatric":
-            betas[1] = -0.6
-        elif schema.age.value == "child":
-            betas[1] = 0.85
+            betas[2] = -0.12 * maturity
+            betas[7] = 0.08 * maturity
+        if schema.age.value == "child" or (6.0 <= age_years < 12.0):
+            betas[1] = 0.12
+        elif schema.age.value == "infant" or age_years < 3.0:
+            betas[1] = 0.15
+            betas[4] = 0.08
 
         verts += np.tensordot(shapedirs[:, :, : len(betas)], betas, axes=([2], [0]))
 
-        # Normalize scale and center around cranial/facial core so the portrait fills the 512x512 frame cleanly
-        scale = 2.25 / max(np.ptp(verts[:, 1]), 1e-6)
-        verts *= scale
+        # Fixed neutral-template normalization (do NOT re-normalize after morphs:
+        # preserves pediatric/geriatric proportions instead of cancelling them).
+        neutral_scale = 2.25 / max(float(np.ptp(v_template[:, 1])), 1e-6)
+        verts *= neutral_scale
         if "face" in masks and "scalp" in masks:
             core_idx = np.unique(np.concatenate([masks["face"], masks["scalp"]]))
             center = verts[core_idx].mean(axis=0)
@@ -579,6 +959,11 @@ class ParametricRenderer(BaseRenderer):
 
         v_colors = np.tile(np.append(skin_rgb, 255.0), (len(verts), 1))
 
+        # ---- Demographic geometry (order: neoteny -> dimorphism -> aging) ----
+        verts = self._apply_neoteny_sculpt(verts, masks, age_years, schema.age.value)
+        verts = self._apply_dimorphic_sculpt(verts, masks, schema.sex.value, maturity, float(params.get("dimorphism_boost", 1.0)))
+        verts = self._apply_geriatric_sculpt(verts, v_colors, masks, geriatric_strength)
+
         lips_idx = masks.get("lips", np.array([], dtype=np.int64))
         nose_idx = masks.get("nose", np.array([], dtype=np.int64))
         eyeball_l_idx = masks.get("left_eyeball", np.array([], dtype=np.int64))
@@ -593,12 +978,8 @@ class ParametricRenderer(BaseRenderer):
         if len(exclude_skin) > 0:
             skin_mask[exclude_skin] = False
 
-        # Subtle geriatric forehead crease shading
-        if schema.age.value == "geriatric" and "forehead" in masks:
-            fh_idx = masks["forehead"]
-            fh_y_mid = verts[fh_idx, 1].mean()
-            crease = np.exp(-((verts[fh_idx, 1] - fh_y_mid) / 0.022) ** 2) * (verts[fh_idx, 2] > 0.12)
-            v_colors[fh_idx, :3] -= 22.0 * crease[:, None]
+        # (Geriatric forehead furrows already carved in _apply_geriatric_sculpt with
+        # multi-groove displacement + shading; no single-stripe overlay here.)
 
         # Smooth Gaussian cheek flush (never spills onto eyeballs/lips)
         if tints["cheeks_flush_red"] > 0:
@@ -683,8 +1064,9 @@ class ParametricRenderer(BaseRenderer):
             radial = np.sqrt((eb_verts[:, 0] - eb_center[0]) ** 2 + (eb_verts[:, 1] - eb_center[1]) ** 2) / eb_radius
 
             eb_rgb = np.tile(sclera_rgb, (len(eb_verts), 1))
-            iris_mask = front & (radial < 0.44)
-            pupil_mask = front & (radial < 0.21)
+            iris_r = self._iris_radius_factor(schema.age.value, age_years)
+            iris_mask = front & (radial < iris_r)
+            pupil_mask = front & (radial < iris_r * 0.48)
             eb_rgb[iris_mask] = np.array([72.0, 46.0, 32.0])
             eb_rgb[pupil_mask] = np.array([14.0, 14.0, 16.0])
             v_colors[eb_idx, :3] = eb_rgb
@@ -753,7 +1135,7 @@ class ParametricRenderer(BaseRenderer):
         mesh.visual.vertex_colors = np.clip(capped_colors, 0, 255).astype(np.uint8)
         scene.add_geometry(mesh, node_name="flame_head")
 
-        for hair_name, hair_part in self._build_flame_hair(verts, faces, masks, schema):
+        for hair_name, hair_part in self._build_flame_hair(verts, faces, masks, schema, age_years=age_years):
             scene.add_geometry(hair_part, node_name=hair_name)
 
         self._add_flame_eyebrows(
@@ -765,6 +1147,7 @@ class ParametricRenderer(BaseRenderer):
             eye_reg_r_idx,
             weights,
             schema,
+            age_years=age_years,
         )
 
         # Optional wet/fluid beads placed relative to FLAME mask coordinates
@@ -1042,35 +1425,144 @@ class ParametricRenderer(BaseRenderer):
         return pose
 
     def _render_scene_offscreen(self, trimesh_scene: Any, output_path: Path) -> None:
-        """Render trimesh Scene cleanly from frontal clinical view via pyrender."""
-        import pyrender
-
-        py_scene = pyrender.Scene(bg_color=[244, 246, 250, 255], ambient_light=[0.32, 0.31, 0.30])
-
-        for name, geom in trimesh_scene.geometry.items():
-            # Omit explicit material so pyrender preserves geom.visual.vertex_colors
-            py_mesh = pyrender.Mesh.from_trimesh(geom, smooth=True)
-            py_scene.add(py_mesh, name=name)
-
-        camera = pyrender.PerspectiveCamera(yfov=np.pi / 4.2, aspectRatio=1.0)
-        camera_pose = np.eye(4)
-        camera_pose[:3, 3] = [0.0, -0.04, 3.15]
-        py_scene.add(camera, pose=camera_pose)
-
-        key_pose = self._look_at_pose((1.4, 1.1, 3.0), (0.0, 0.0, 0.1))
-        py_scene.add(pyrender.DirectionalLight(color=[1.0, 0.98, 0.94], intensity=1.22), pose=key_pose)
-
-        fill_pose = self._look_at_pose((-1.6, 0.35, 2.8), (0.0, 0.0, 0.1))
-        py_scene.add(pyrender.DirectionalLight(color=[0.96, 0.97, 1.0], intensity=0.52), pose=fill_pose)
-
-        r = pyrender.OffscreenRenderer(512, 512)
+        """Frontal clinical render: smooth pyrender path with CPU smooth-shader fallback (no GPU)."""
         try:
-            color, _ = r.render(py_scene)
-        finally:
-            r.delete()
+            import pyrender
 
-        img = Image.fromarray(color)
-        img.save(output_path, "PNG")
+            py_scene = pyrender.Scene(bg_color=[244, 246, 250, 255], ambient_light=[0.38, 0.37, 0.36])
+
+            for name, geom in trimesh_scene.geometry.items():
+                # Omit explicit material so pyrender preserves geom.visual.vertex_colors
+                py_mesh = pyrender.Mesh.from_trimesh(geom, smooth=True)
+                py_scene.add(py_mesh, name=name)
+
+            camera = pyrender.PerspectiveCamera(yfov=np.pi / 4.2, aspectRatio=1.0)
+            camera_pose = np.eye(4)
+            camera_pose[:3, 3] = [0.0, -0.04, 3.15]
+            py_scene.add(camera, pose=camera_pose)
+
+            # Clinical 3-point lighting: warm key (skin subsurface feel) + cool fill + top rim
+            # for wrinkle/aging relief and wet speculars (diaphoresis, glassy eyes, tears).
+            key_pose = self._look_at_pose((1.4, 1.1, 3.0), (0.0, 0.0, 0.1))
+            py_scene.add(pyrender.DirectionalLight(color=[1.0, 0.98, 0.94], intensity=1.35), pose=key_pose)
+
+            fill_pose = self._look_at_pose((-1.6, 0.35, 2.8), (0.0, 0.0, 0.1))
+            py_scene.add(pyrender.DirectionalLight(color=[0.96, 0.97, 1.0], intensity=0.62), pose=fill_pose)
+
+            rim_pose = self._look_at_pose((0.2, 2.2, 1.2), (0.0, 0.1, 0.0))
+            py_scene.add(pyrender.DirectionalLight(color=[1.0, 1.0, 1.0], intensity=0.45), pose=rim_pose)
+
+            r = pyrender.OffscreenRenderer(512, 512)
+            try:
+                color, _ = r.render(py_scene)
+            finally:
+                r.delete()
+
+            img = Image.fromarray(color)
+            img.save(output_path, "PNG")
+            return
+        except Exception as exc:
+            logger.warning(f"pyrender offscreen failed ({exc}); using CPU smooth-shader fallback.")
+            self._render_cpu_smooth(trimesh_scene, output_path)
+
+    def _render_cpu_smooth(self, trimesh_scene: Any, output_path: Path, size: int = 512) -> None:
+        """Pure-NumPy smooth vertex-normal + Blinn-Phong Z-buffer rasterizer (CPU-only fallback).
+
+        Interpolates per-vertex normals across triangles (no flat facets) with soft
+        wrap diffuse + specular highlights so geriatric wrinkles and wet clinical
+        signs keep relief even without an OpenGL context.
+        """
+        import trimesh
+
+        all_v, all_f, all_c = [], [], []
+        offset = 0
+        for _name, geom in trimesh_scene.geometry.items():
+            if not isinstance(geom, trimesh.Trimesh):
+                continue
+            v = np.asarray(geom.vertices, dtype=np.float64)
+            f = np.asarray(geom.faces, dtype=np.int64)
+            try:
+                c = np.asarray(geom.visual.vertex_colors[:, :3], dtype=np.float64)
+            except Exception:
+                c = np.full((len(v), 3), 200.0)
+            all_v.append(v)
+            all_f.append(f + offset)
+            all_c.append(c)
+            offset += len(v)
+        if not all_v:
+            raise RuntimeError("CPU fallback: empty scene")
+        V = np.vstack(all_v)
+        F = np.vstack(all_f)
+        C = np.vstack(all_c) / 255.0
+
+        # Frontal camera matching pyrender pose (yfov=pi/4.2, eye=[0,-0.04,3.15])
+        eye = np.array([0.0, -0.04, 3.15])
+        f = (size * 0.5) / np.tan((np.pi / 4.2) * 0.5)
+        rel = V - eye
+        depth = np.maximum(-rel[:, 2], 1e-6)
+        px = (rel[:, 0] / depth * f + size * 0.5).astype(np.float64)
+        py = (-rel[:, 1] / depth * f + size * 0.5).astype(np.float64)
+
+        # Area-weighted smooth vertex normals
+        N = np.zeros_like(V)
+        v0, v1, v2 = V[F[:, 0]], V[F[:, 1]], V[F[:, 2]]
+        fn = np.cross(v1 - v0, v2 - v0)
+        area = np.linalg.norm(fn, axis=1, keepdims=True)
+        fn /= np.maximum(area, 1e-12)
+        for k in range(3):
+            np.add.at(N, F[:, k], fn * area.ravel()[:, None])
+        N /= np.maximum(np.linalg.norm(N, axis=1, keepdims=True), 1e-12)
+
+        # Lighting: warm key + cool fill + top rim, Blinn-Phong specular
+        key_d = np.array([0.42, 0.35, -0.93]); key_d /= np.linalg.norm(key_d)
+        fill_d = np.array([-0.5, 0.12, -0.86]); fill_d /= np.linalg.norm(fill_d)
+        rim_d = np.array([0.06, 0.7, -0.71]); rim_d /= np.linalg.norm(rim_d)
+        view_d = np.array([0.0, 0.0, -1.0])
+        n_dot_k = np.clip(N @ key_d * -1.0, 0.0, 1.0)
+        n_dot_f = np.clip(N @ fill_d * -1.0, 0.0, 1.0)
+        n_dot_r = np.clip(N @ rim_d * -1.0, 0.0, 1.0)
+        diffuse = 0.38 + 0.75 * n_dot_k + 0.30 * n_dot_f + 0.22 * n_dot_r
+        half_v = (key_d * -1.0 + view_d * -1.0)
+        half_v /= max(np.linalg.norm(half_v), 1e-6)
+        spec = np.clip(N @ half_v, 0.0, 1.0) ** 42.0
+        # Wet-look boost for near-white/blue fluid beads and bright sclera
+        wet = np.clip((C.mean(axis=1) - 0.72) / 0.28, 0.0, 1.0)
+        shaded = C * diffuse[:, None] + (0.10 + 0.55 * wet)[:, None] * spec[:, None]
+        shaded = np.clip(shaded, 0.0, 1.0)
+
+        img = np.full((size, size, 3), 244.0 / 255.0)
+        zbuf = np.full((size, size), np.inf)
+        tri_px = px[F]
+        tri_py = py[F]
+        z_tri = depth[F].mean(axis=1)
+        order = np.argsort(z_tri)[::-1]
+        for ti in order:
+            xs = tri_px[ti]; ys = tri_py[ti]
+            minx, maxx = int(max(np.floor(xs.min()), 0)), int(min(np.ceil(xs.max()), size - 1))
+            miny, maxy = int(max(np.floor(ys.min()), 0)), int(min(np.ceil(ys.max()), size - 1))
+            if maxx < minx or maxy < miny:
+                continue
+            denom = ((ys[1] - ys[2]) * (xs[0] - xs[2]) + (xs[2] - xs[1]) * (ys[0] - ys[2]))
+            if abs(denom) < 1e-9:
+                continue
+            gx, gy = np.meshgrid(np.arange(minx, maxx + 1), np.arange(miny, maxy + 1))
+            w0 = ((ys[1] - ys[2]) * (gx - xs[2]) + (xs[2] - xs[1]) * (gy - ys[2])) / denom
+            w1 = ((ys[2] - ys[0]) * (gx - xs[2]) + (xs[0] - xs[2]) * (gy - ys[2])) / denom
+            w2 = 1.0 - w0 - w1
+            inside = (w0 >= -0.02) & (w1 >= -0.02) & (w2 >= -0.02)
+            if not np.any(inside):
+                continue
+            z = w0 * depth[F[ti, 0]] + w1 * depth[F[ti, 1]] + w2 * depth[F[ti, 2]]
+            sub = zbuf[miny:maxy + 1, minx:maxx + 1]
+            upd = inside & (z < sub)
+            if not np.any(upd):
+                continue
+            col = w0[..., None] * shaded[F[ti, 0]] + w1[..., None] * shaded[F[ti, 1]] + w2[..., None] * shaded[F[ti, 2]]
+            region = img[miny:maxy + 1, minx:maxx + 1]
+            region[upd] = col[upd]
+            sub[upd] = z[upd]
+
+        Image.fromarray((img * 255.0).astype(np.uint8)).save(output_path, "PNG")
 
     def _render_schematic_mesh(self, schema: TraitSchema, params: Dict[str, Any], output_path: Path) -> None:
         """Fallback schematic diagram if OpenGL offscreen context is unavailable."""

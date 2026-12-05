@@ -102,6 +102,8 @@ def clean_latex_math(expr: str) -> str:
         (r"\sum", "Σ"),
         (r"\times", "×"),
         (r"\pm", "±"),
+        (r"\ge", "≥"),
+        (r"\le", "≤"),
         (r"B_s", "Bₛ"),
         (r"B_p", "Bₚ"),
         (r"B_e", "Bₑ"),
@@ -404,9 +406,8 @@ class ThesisDocxBuilder:
         run_inst.font.size = Pt(12)
 
         run_title = p.add_run(
-            "COMPARATIVE EVALUATION OF DIFFUSION-BASED VERSUS PARAMETRIC 3D GENERATION "
-            "OF PATIENT FACIAL VISUALIZATIONS FROM CLINICAL SCENARIO DESCRIPTIONS "
-            "IN AN EDUCATIONAL HOSPITAL INFORMATION SYSTEM\n\n\n\n\n"
+            "COMPARATIVE EVALUATION OF DIFFUSION-BASED AND PARAMETRIC 3D RENDERING "
+            "OF PATIENT FACIAL SIGNS FOR NURSING SIMULATION\n\n\n\n\n"
         )
         run_title.bold = True
         run_title.font.name = "Arial"
@@ -425,7 +426,7 @@ class ThesisDocxBuilder:
         run_author = p.add_run(
             "NATHANIEL PATRICK L. RAMOS\n"
             "Researcher\n\n\n"
-            "November 2026\n"
+            "December 2026\n"
         )
         run_author.bold = True
         run_author.font.name = "Arial"
@@ -439,11 +440,11 @@ class ThesisDocxBuilder:
         p.paragraph_format.line_spacing = 2.0
         p.paragraph_format.first_line_indent = Inches(0.5)
         p.add_run(
-            'This capstone project titled "COMPARATIVE EVALUATION OF DIFFUSION-BASED VERSUS PARAMETRIC 3D '
-            'GENERATION OF PATIENT FACIAL VISUALIZATIONS FROM CLINICAL SCENARIO DESCRIPTIONS IN AN EDUCATIONAL '
-            'HOSPITAL INFORMATION SYSTEM", prepared and submitted by NATHANIEL PATRICK L. RAMOS in partial fulfillment '
-            "of the requirements for the degree Bachelor of Science in Computer Science, has been examined and recommended "
-            "for oral examination and acceptance."
+            'This capstone project titled "COMPARATIVE EVALUATION OF DIFFUSION-BASED AND PARAMETRIC 3D '
+            'RENDERING OF PATIENT FACIAL SIGNS FOR NURSING SIMULATION", prepared and submitted by '
+            "NATHANIEL PATRICK L. RAMOS in partial fulfillment of the requirements for the degree "
+            "Bachelor of Science in Computer Science, has been examined and recommended for oral "
+            "examination and acceptance."
         )
 
         p_sig = self.doc.add_paragraph()
@@ -457,7 +458,7 @@ class ThesisDocxBuilder:
         p_panel.paragraph_format.line_spacing = 2.0
         p_panel.paragraph_format.first_line_indent = Inches(0.5)
         p_panel.add_run(
-            "Approved by the Committee on Oral Examination with a grade of ________ on November ____, 2026."
+            "Approved by the Committee on Oral Examination with a grade of ________ on December 12, 2026."
         )
 
         p_sigs = self.doc.add_paragraph()
@@ -508,15 +509,16 @@ class ThesisDocxBuilder:
             "albedo, regional tints, and localized facial deformation."
         )
         self.add_body_paragraph(
-            "This study develops **Anatomica**, a comparative scenario-to-face generation engine architected for "
-            "integration into Chansey, an educational Hospital Information System (HIS), and evaluates diffusion-based "
-            "image generation (Arm 1, via Cloudflare Workers AI FLUX.1 Schnell / SDXL) against parametric 3D head "
-            "rendering (Arm 2, via FLAME 2023 Open on CPU) under one constant agentic pipeline. Holding LLM clinical "
-            "parsing (OpenCode Go), instructor-confirmed disease expansion, standardized `TraitSchema` normalization, "
-            "and VLM checklist verification (Gemini 2.5 Flash) constant, both modalities are evaluated across 24 to 30 "
-            "pre-registered nursing scenarios spanning 11 cataloged facial signs and the 10-point Monk Skin Tone Scale "
-            "on per-trait fidelity, hallucinated extra signs, faculty-rated plausibility and teaching usefulness, "
-            "skin-tone concordance, latency, and hardware footprint."
+            "This study develops **Anatomica**, a comparative scenario-to-face rendering engine and Web Studio "
+            "designed for integration into Chansey, an educational Hospital Information System (HIS), and evaluates "
+            "diffusion-based image generation (Arm 1, via cloud diffusion and multimodal editing APIs) against "
+            "parametric 3D head rendering (Arm 2, via FLAME 2023 Open on CPU, exporting both frontal PNG and "
+            "interactive `.glb` meshes) under one constant agentic pipeline. Holding LLM clinical parsing and "
+            "refinement (OpenCode Inference), disease-to-sign expansion, standardized `TraitSchema` normalization, "
+            "and VLM checklist verification constant, both modalities are evaluated across 24 to 30 pre-registered "
+            "nursing scenarios spanning 11 cataloged facial signs and the 10-point Monk Skin Tone Scale on per-trait "
+            "fidelity, edit/retry count, hallucinated extra signs, faculty-rated plausibility and teaching usefulness, "
+            "skin-tone concordance, latency, token consumption, and hardware footprint."
         )
 
         p_kw = self.doc.add_paragraph()
@@ -557,7 +559,7 @@ class ThesisDocxBuilder:
             ("    References", "8"),
             ("CHAPTER 2: REVIEW OF RELATED LITERATURE AND STUDIES", "10"),
             ("    Related Literature", "10"),
-            ("        Latent Diffusion and Clinical Prompt Grounding", "10"),
+            ("        Latent Diffusion, Prompt Grounding, and Instruction-Based Editing", "10"),
             ("        Visual Failure in AI-Generated Clinical Images", "11"),
             ("        Skin-Tone Bias in AI-Generated Medical Imagery", "12"),
             ("        Parametric 3D Face Modeling", "13"),
@@ -573,7 +575,7 @@ class ThesisDocxBuilder:
             ("    System Development Tools", "25"),
             ("    Experimental Stimuli and Evaluation Dataset", "26"),
             ("    Algorithms and Modalities Applied", "27"),
-            ("        Arm 1: Diffusion-Based Image Generation (Cloudflare Workers AI)", "28"),
+            ("        Arm 1: Diffusion-Based Image Generation (Cloud APIs & VLM Edit Loop)", "28"),
             ("        Arm 2: Parametric 3D Head Generation (FLAME 2023 Open)", "29"),
             ("    Methods of Evaluation", "30"),
             ("    System Architecture", "33"),
@@ -583,6 +585,7 @@ class ThesisDocxBuilder:
             ("    Sequence Diagram", "37"),
             ("    Constant Agentic Pipeline Diagram", "38"),
             ("    Software Requirements Specification (SRS)", "39"),
+            ("    References", "41"),
         ]
 
         for item, page in toc_items:
