@@ -10,7 +10,7 @@ This chapter presents the background of the study, the statement of the problem,
 
 ### Background of the Study
 
-Philippine nursing schools train students under outcome-based education standards mandated by the Commission on Higher Education (2017), which require graduates to demonstrate safe clinical assessment before caring for real patients. Simulation does much of that heavy lifting. Students practice spotting patient deterioration, prioritizing interventions, and correlating bedside cues without risking real harm (Bambini, 2016; Jeffries, 2012). Yet building strong simulation scenarios is demanding work, and the Healthcare Simulation Standards of Best Practice expect every case to carry clear learning objectives, realistic clinical cues, and structured debriefing (Watts et al., 2021).
+Philippine nursing schools train students under outcome-based education standards mandated by the Commission on Higher Education (2017), which require graduates to demonstrate safe clinical assessment before caring for real patients. Simulation does much of that heavy lifting. Students practice spotting patient deterioration, prioritizing interventions, and correlating bedside cues without risking real harm (Watts et al., 2021). Yet building strong simulation scenarios is demanding work, and the Healthcare Simulation Standards of Best Practice expect every case to carry clear learning objectives, realistic clinical cues, and structured debriefing (Watts et al., 2021).
 
 Even well-written scenarios share one blind spot: they live as text. An instructor writes out the patient's history, vitals, laboratory results, and physical exam notes—scleral jaundice, pale lips, periorbital edema, or a right-sided facial droop—and hands that chart to the learner. Text alone leaves a gap. Physical signs are visual by nature. Asking a nursing student who has never seen unilateral ptosis or central cyanosis on a real person to picture it from two lines of prose forces them to guess. Sourcing real clinical photographs is rarely practical either, since real patient images carry strict privacy, consent, and copyright barriers, while textbook photos seldom match the exact mix of signs, age, sex, and skin tone a case requires.
 
@@ -18,8 +18,7 @@ Text-to-image diffusion generators look like an easy fix until you test them on 
 
 Skin-tone accuracy adds a second barrier, and in Philippine nursing education it matters directly. Joerg et al. (2025) analyzed 4,000 AI-generated dermatology images across four platforms (ChatGPT-4o, Midjourney, Stable Diffusion, and Adobe Firefly) and found that 89.8 percent depicted light skin tones, while blinded dermatology residents correctly identified the intended skin condition in only 15 percent of cases. O'Malley et al. (2024) confirmed that standard prompts in DALL-E 3 and Midjourney skewed heavily toward light skin ($p < .001$ against target population demographics), and that correcting the distribution required deliberate demographic prompt engineering rather than default prompting.
 
-Nursing informatics is left with a clear design trade-off. Diffusion models (Arm 1) generate photorealistic portraits through cloud APIs without requiring local graphics hardware, and can even pair with a Vision-Language Model (VLM) edit loop to fix missed traits, yet they remain probabilistic and susceptible to lateral inversion, artifact hallucination, and skin-tone drift. Parametric 3D head models (Arm 2), built on explicit geometric models like FLAME 2023 Open, give up photorealism in exchange for deterministic control over skin-tone albedo, age- and sex-specific craniofacial geometry, regional color tints, and localized facial deformations—all on a standard CPU. Prior studies benchmark one diffusion model against another on isolated medical images. None compare cloud diffusion rendering (with VLM-guided verification and editing) directly against native parametric 3D head rendering under one fixed agentic pipeline, evaluated across a 10-point skin-tone scale and graded by nursing faculty for simulation teaching. That is the gap addressed by **Anatomica**, a comparative patient-face rendering system and interactive studio built for integration into Chansey, an educational hospital information system (HIS).
-
+Existing research evaluates diffusion models in isolation, focusing on offline image benchmarks in dermatology and anatomy illustration with limited insight into bedside simulation performance. This leaves the trade-off between photorealism and editability versus deterministic sign and skin-tone control untested under a common clinical workflow. To address this issue, the present study conducts a comparative evaluation of cloud diffusion rendering (Arm 1) against parametric 3D head rendering (Arm 2, instantiated in this study using FLAME 2023 Open) within Anatomica, with the objective of elucidating fidelity, plausibility, skin-tone concordance, and operational differences to identify the most suitable modality for Chansey HIS nursing simulation.
 ---
 
 ### Statement of the Problem
@@ -40,11 +39,11 @@ This study develops **Anatomica**, a dual-modality scenario-to-face rendering sy
 
 The general objective of this study is to design, implement, and comparatively evaluate a dual-modality patient-face rendering system (**Anatomica**) for nursing simulation, pitting diffusion-based image synthesis (Arm 1) against parametric 3D head modeling (Arm 2) under one fixed agentic pipeline. Specifically, this study aims to:
 
-1. Build and validate the fixed agentic pipeline and Anatomica studio interface—combining LLM clinical trait parsing, disease-to-sign expansion, grounded Arm 1 cloud diffusion rendering with a VLM-guided edit/retry loop, Arm 2 CPU-based FLAME 2023 Open 3D rendering (exporting both frontal PNG and interactive `.glb` meshes), automated VLM checklist verification, and structured JSON/CSV telemetry logging—for integration into Chansey HIS.
-2. Evaluate Arm 1 and Arm 2 on per-trait fidelity (trait recall, edit loop counts, and hallucinated extra signs against a ground-truth clinical checklist) and on Nursing Department faculty ratings of clinical plausibility and teaching usefulness (RQ1, RQ2).
-3. Test whether statistically significant differences exist between Arm 1 and Arm 2 in per-trait fidelity, faculty-rated plausibility, and Monk Skin Tone Scale concordance (RQ3).
-4. Benchmark end-to-end latency, LLM/VLM token consumption, and CPU/GPU hardware requirements for both modalities under realistic school deployment constraints (RQ4).
-5. Recommend the more suitable rendering modality—or category-based routing strategy—for Chansey HIS simulation scenarios based on empirical evidence from Objectives 2 through 4 (RQ5).
+To design and develop the Anatomica studio and automated pipeline—integrating clinical text parsing, disease-to-sign expansion, cloud image generation (diffusion) with a visual-check retry loop, 3D head modeling (FLAME 2023 Open) on CPU exporting both 2D images and interactive .glb models, automated visual verification, and telemetry logging—for integration into Chansey HIS.   
+To evaluate both rendering approaches on clinical sign accuracy (trait recall, retry counts, and extra/hallucinated signs against a clinical checklist) as well as Nursing Department faculty ratings of clinical plausibility and teaching usefulness.   
+To determine whether statistically significant differences exist between the two approaches in clinical sign accuracy, faculty plausibility ratings, and skin-tone concordance across the 10-point Monk Skin Tone Scale.   
+To measure end-to-end processing time (latency), model token usage, and CPU/memory requirements for both approaches under realistic school hardware constraints.   
+To recommend the more suitable rendering approach—or scenario-based selection strategy—for Chansey HIS simulation cases based on the technical, statistical, and faculty evaluation results. 
 
 ---
 
@@ -76,15 +75,11 @@ Several limitations apply. First, the 24–30 scenario stimulus set and faculty 
 
 ### References
 
-Bambini, D. (2016). Writing a simulation scenario: A step-by-step guide. *AACN Advanced Critical Care*, *27*(1), 62–70. https://doi.org/10.4037/aacnacc2016986
-
 Commission on Higher Education. (2017). *Policies, standards and guidelines for the Bachelor of Science in Nursing (BSN) program* (CMO No. 15, s. 2017). https://ched.gov.ph/wp-content/uploads/2017/10/CMO-15-s-2017.pdf
 
 Fan, B. E., Chow, M., & Winkler, S. (2023). Artificial intelligence-generated facial images for medical education. *Medical Science Educator*, *34*, 5–7. https://doi.org/10.1007/s40670-023-01942-5
 
 Haider, S. A., Prabha, S., Gomez-Cabello, C. A., Borna, S., Pressman, S. M., Genovese, A., Trabilsy, M., Galvao, A., Aziz, K. T., Murray, P. M., Parte, Y., Yu, Y., Tao, C., & Forte, A. J. (2025). A validity analysis of text-to-image generative artificial intelligence models for craniofacial anatomy illustration. *Journal of Clinical Medicine*, *14*(7), 2136. https://doi.org/10.3390/jcm14072136
-
-Jeffries, P. R. (Ed.). (2012). *Simulation in nursing education: From conceptualization to evaluation* (2nd ed.). National League for Nursing.
 
 Joerg, L., Kabakova, M., Wang, J. Y., Austin, E., Cohen, M., Kurtti, A., & Jagdeo, J. (2025). AI-generated dermatologic images show deficient skin tone diversity and poor diagnostic accuracy: An experimental study. *Journal of the European Academy of Dermatology and Venereology*, *39*(12), 2134–2141. https://doi.org/10.1111/jdv.20849
 

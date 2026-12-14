@@ -114,7 +114,7 @@ Both arms receive the exact same validated `TraitSchema` object (and shared LLM 
 The compiled prompt runs over HTTPS on the configured cloud image provider (OpenCode Inference, NVIDIA NIM, or Cloudflare Workers AI). Once rendered, `VerifierAgent` audits the PNG. If `missing_signs` are flagged or the VLM-evaluated Monk tier diverges from the expected tier by two or more levels (`_has_skin_tone_mismatch`), `GenerationPipeline` preserves the prior image (`*_attempt1.png`) and invokes a bounded correction cycle (`max_edit_loops`, default `1`). On edit-capable models (`gemini-nano-banana-2.1`, `grok-imagine-image-2.0`, `flux-2-*`, `flux-3-image-klein`), `compile_edit_prompt()` sends `input_image_0` with a targeted viewer-perspective edit instruction; on single-pass models, it retries with emphasized missing traits. Every intermediate attempt, prompt, latency, and VLM report is stored in `attempt_history`.
 
 #### Arm 2: Parametric 3D Head Generation (FLAME 2023 Open)
-`ParametricRenderer` (`src/renderers/parametric.py`) builds an explicit 3D head mesh on CPU using **FLAME 2023 Open** (`flame2023_Open.pkl`) and anatomical vertex region masks (`FLAME_masks.pkl`). FLAME models facial geometry as a linear combination of learned shape, pose, and expression bases (Li et al., 2017):
+`ParametricRenderer` (`src/renderers/parametric.py`) builds an explicit 3D head mesh on CPU using **FLAME 2023 Open** (`flame2023_Open.pkl`) and anatomical vertex region masks (`FLAME_masks.pkl`). FLAME models facial geometry as a linear combination of learned shape, pose, and expression bases (Li et al., 2017, as required for FLAME2023_Open model attribution):
 
 $$M(\beta, \theta, \psi) = \bar{T} + B_s(\beta) + B_p(\theta) + B_e(\psi)$$
 

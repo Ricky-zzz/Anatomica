@@ -24,6 +24,15 @@ DEFAULT_OPENCODE_MODELS: List[Dict[str, Any]] = [
     {"id": "kimi-k3.1-pro", "label": "Kimi K3.1 Pro", "vision": True, "tier": "pro", "api_type": "chat-completions"},
 ]
 
+DEFAULT_GEMINI_MODELS: List[Dict[str, Any]] = [
+    {"id": "gemini-4-hydrogen", "label": "Gemini 4 Hydrogen", "vision": True, "tier": "fast", "api_type": "gemini"},
+    {"id": "gemini-4-neon", "label": "Gemini 4 Neon", "vision": True, "tier": "pro", "api_type": "gemini"},
+    {"id": "gemini-4-carbon", "label": "Gemini 4 Carbon", "vision": True, "tier": "pro", "api_type": "gemini"},
+    {"id": "gemini-3.8-flash", "label": "Gemini 3.8 Flash", "vision": True, "tier": "fast", "api_type": "gemini"},
+    {"id": "gemini-3.5-flash-lite", "label": "Gemini 3.5 Flash-Lite", "vision": True, "tier": "fast", "api_type": "gemini"},
+    {"id": "gemini-2.5-flash", "label": "Gemini 2.5 Flash", "vision": True, "tier": "fast", "api_type": "gemini"},
+]
+
 _OPENCODE_MODEL_CACHE: Dict[str, Dict[str, Any]] = {}
 
 
@@ -199,6 +208,71 @@ def fetch_opencode_models(timeout_s: float = 5.0) -> List[Dict[str, Any]]:
         return DEFAULT_OPENCODE_MODELS
 
 
+def fetch_gemini_models(timeout_s: float = 5.0) -> List[Dict[str, Any]]:
+    """Query Google AI Studio /v1beta/models when GEMINI_API_KEY is configured, falling back to defaults."""
+    key = settings.gemini_api_key
+    if not is_configured_secret(key):
+        return [dict(m) for m in DEFAULT_GEMINI_MODELS]
+
+    url = "https://generativelanguage.googleapis.com/v1beta/models"
+    try:
+        resp = httpx.get(url, params={"key": key}, timeout=timeout_s)
+        resp.raise_for_status()
+        raw_items = (resp.json() or {}).get("models") or []
+        models: List[Dict[str, Any]] = []
+        skip_tags = ("-image", "imagen", "tts", "live", "audio", "embedding", "robotics", "computer-use")
+        for item in raw_items:
+            raw_name = item.get("name") or ""
+            mid = raw_name.split("/", 1)[-1] if "/" in raw_name else raw_name
+            low = mid.lower()
+            methods = item.get("supportedGenerationMethods") or []
+            if not mid.startswith("gemini-") or "generateContent" not in methods:
+                continue
+            if any(tag in low for tag in skip_tags):
+                continue
+            models.append(
+                {
+                    "id": mid,
+                    "label": item.get("displayName") or mid,
+                    "vision": True,
+                    "tier": "live",
+                    "api_type": "gemini",
+                }
+            )
+        if not models:
+            return [dict(m) for m in DEFAULT_GEMINI_MODELS]
+        models.sort(
+            key=lambda m: (
+                0 if m["id"] == settings.gemini_model else 1,
+                0 if "hydrogen" in m["id"].lower() else (1 if "neon" in m["id"].lower() else 2),
+                m["id"],
+            )
+        )
+        return models
+    except Exception as exc:
+        logger.debug(f"Could not fetch Gemini models list: {exc}")
+        return [dict(m) for m in DEFAULT_GEMINI_MODELS]
+
+
+def get_available_llm_models() -> List[Dict[str, Any]]:
+    """Return selectable LLM/VLM models matching the active LLM_PROVIDER."""
+    provider = (settings.llm_provider or "opencode").strip().lower()
+    if provider == "gemini":
+        models = fetch_gemini_models()
+        configured = (settings.gemini_model or "").strip()
+        if configured and not any(m["id"] == configured for m in models):
+            models.insert(0, {"id": configured, "label": configured, "vision": True, "tier": "custom", "api_type": "gemini"})
+        return models
+    return fetch_opencode_models()
+
+
+def _resolve_gemini_model(model_override: Optional[str]) -> str:
+    """Use model_override only if it is a direct Gemini/Gemma model ID, else settings.gemini_model."""
+    if model_override and model_override.strip().lower().startswith(("gemini-", "gemma-")):
+        return model_override.strip()
+    return settings.gemini_model
+
+
 def _call_opencode_google_generate_content(
     model_id: str,
     key: str,
@@ -326,12 +400,13 @@ def generate_json_text_with_meta(
     if active_provider == "gemini":
         from google import genai
 
-        model_id = model_override or settings.gemini_model
+        model_id = _resolve_gemini_model(model_override)
         client = genai.Client(api_key=key)
         config: Dict[str, Any] = {
             "response_mime_type": "application/json",
-            "temperature": temp,
         }
+        if _supports_temperature(model_id):
+            config["temperature"] = temp
         if system_instruction:
             config["system_instruction"] = system_instruction
 
@@ -469,13 +544,16 @@ def generate_json_vision_with_meta(
         pil_img.save(buf, format="PNG")
         png_bytes = buf.getvalue()
 
-        model_id = model_override or settings.gemini_model
+        model_id = _resolve_gemini_model(model_override)
         client = genai.Client(api_key=key)
         image_part = types.Part.from_bytes(data=png_bytes, mime_type="image/png")
+        vlm_config: Dict[str, Any] = {"response_mime_type": "application/json"}
+        if _supports_temperature(model_id):
+            vlm_config["temperature"] = temp
         response = client.models.generate_content(
             model=model_id,
             contents=[image_part, prompt],
-            config={"response_mime_type": "application/json", "temperature": temp},
+            config=vlm_config,
         )
         parsed, first_try = parse_json_with_meta(response.text)
         meta = getattr(response, "usage_metadata", None)

@@ -6,7 +6,7 @@ import shutil
 import time
 from typing import Any, Dict, Generator, List, Optional
 import uuid
-from config.settings import settings
+from config.settings import is_configured_secret, settings
 from src.agents.expander import ExpanderAgent
 from src.agents.parser import ParserAgent
 from src.agents.verifier import VerifierAgent
@@ -225,7 +225,9 @@ class GenerationPipeline:
         Holds the parsed TraitSchema, model, and temperature constant across both arms.
         """
         run_id = f"run_{datetime.now().strftime('%Y%m%d_%H%M%S')}_{uuid.uuid4().hex[:6]}"
-        active_model = model_override or settings.opencode_model
+        llm_prov = (self.parser.provider or settings.llm_provider or "opencode").strip().lower()
+        default_model = settings.gemini_model if llm_prov == "gemini" else settings.opencode_model
+        active_model = model_override or default_model
         active_temp = settings.llm_temperature if temperature is None else temperature
         selected_arms = ["arm1", "arm2"] if mode == "compare" else ([mode] if mode in ("arm1", "arm2") else ["arm1", "arm2"])
 
@@ -324,13 +326,20 @@ class GenerationPipeline:
                 )
             ):
                 base_prov = self.diffusion_renderer.provider
+                low_img = image_model_override.lower()
                 if base_prov == "offline":
                     override_prov = "offline"
                 elif image_model_override.startswith("@cf/"):
                     override_prov = "cloudflare"
                 elif image_model_override.startswith("black-forest-labs/"):
                     override_prov = "nvidia"
-                elif any(k in image_model_override.lower() for k in ("nano-banana", "grok", "gpt-image", "gemini")):
+                elif any(k in low_img for k in ("nano-banana", "grok", "gpt-image")):
+                    override_prov = "opencode"
+                elif "imagen" in low_img or (
+                    "gemini" in low_img and (base_prov == "gemini" or is_configured_secret(settings.gemini_api_key))
+                ):
+                    override_prov = "gemini"
+                elif "gemini" in low_img:
                     override_prov = "opencode"
                 else:
                     override_prov = base_prov
@@ -340,6 +349,7 @@ class GenerationPipeline:
                     api_token=self.diffusion_renderer.api_token,
                     opencode_api_key=self.diffusion_renderer.opencode_api_key,
                     nvidia_api_key=self.diffusion_renderer.nvidia_api_key,
+                    gemini_api_key=self.diffusion_renderer.gemini_api_key,
                     model=image_model_override,
                 )
             else:

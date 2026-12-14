@@ -9,8 +9,8 @@
   <script type="importmap">
     {
       "imports": {
-        "three": "https://cdn.jsdelivr.net/npm/three@0.169.0/build/three.module.js",
-        "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.169.0/examples/jsm/"
+        "three": "/vendor/three/three.module.js",
+        "three/addons/": "/vendor/three/"
       }
     }
   </script>
@@ -459,8 +459,9 @@
       appConfig = await cfgRes.json();
 
       const models = appConfig.models || [];
-      const preferred = models.find(m => m.id === appConfig.opencode_model) || models[0];
-      selectedModel = preferred ? preferred.id : (appConfig.opencode_model || '');
+      const defaultId = appConfig.default_model || (appConfig.llm_provider === 'gemini' ? appConfig.gemini_model : appConfig.opencode_model);
+      const preferred = models.find(m => m.id === defaultId) || models[0];
+      selectedModel = preferred ? preferred.id : (defaultId || '');
 
       renderModeMenu();
       renderModelMenu();

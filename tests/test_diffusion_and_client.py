@@ -11,7 +11,7 @@ from src.schema.trait_schema import (
     Sex,
     TraitSchema,
 )
-from src.utils.llm_client import fetch_opencode_models, parse_json_response
+from src.utils.llm_client import fetch_opencode_models, get_available_llm_models, parse_json_response
 
 
 def test_is_configured_secret():
@@ -332,3 +332,73 @@ def test_nvidia_nim_flux3_klein_generate_and_edit(monkeypatch, tmp_path):
 
     assert nv._call_nvidia("edit ptosis", source_image_path=src) == b"nvidia-png"
     assert calls[-1]["json"]["image"][0].startswith("data:image/png;base64,")
+
+
+def test_gemini_image_generate_and_edit(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+    import google.genai as genai_mod
+
+    calls = []
+
+    class FakeModels:
+        def generate_content(self, model=None, contents=None, config=None):
+            calls.append({"model": model, "contents": contents, "config": config})
+            part = SimpleNamespace(inline_data=SimpleNamespace(data=b"gemini-png"))
+            return SimpleNamespace(candidates=[SimpleNamespace(content=SimpleNamespace(parts=[part]))])
+
+    class FakeClient:
+        def __init__(self, api_key=None):
+            self.api_key = api_key
+            self.models = FakeModels()
+
+    monkeypatch.setattr(genai_mod, "Client", FakeClient)
+    src = tmp_path / "src.png"
+    src.write_bytes(b"src-img")
+
+    gm = DiffusionRenderer(
+        provider="gemini",
+        model="gemini-2.5-flash-image",
+        gemini_api_key="AIzaSyTestKey123456",
+    )
+    assert gm._is_configured() is True
+    assert gm.supports_image_edit is True
+    assert gm._call_gemini("clinical portrait") == b"gemini-png"
+    assert calls[-1]["model"] == "gemini-2.5-flash-image"
+    assert len(calls[-1]["contents"]) == 1
+
+    assert gm._call_gemini("edit ptosis", source_image_path=src) == b"gemini-png"
+    assert len(calls[-1]["contents"]) == 2
+
+
+def test_gemini_llm_models_and_override_fallback(monkeypatch):
+    from config.settings import settings
+    from src.utils.llm_client import _resolve_gemini_model, fetch_gemini_models
+
+    monkeypatch.setattr(settings, "llm_provider", "gemini")
+    monkeypatch.setattr(settings, "gemini_model", "gemini-4-hydrogen")
+    monkeypatch.setattr(settings, "gemini_api_key", "")
+    models = get_available_llm_models()
+    assert models[0]["id"] == "gemini-4-hydrogen"
+    assert any(m["id"] == "gemini-4-neon" for m in models)
+
+    assert _resolve_gemini_model("glm-5.3-flash") == "gemini-4-hydrogen"
+    assert _resolve_gemini_model("gemini-4-carbon") == "gemini-4-carbon"
+
+    monkeypatch.setattr(settings, "gemini_api_key", "AIzaSyLiveKey12345")
+    sample_gemini = {
+        "models": [
+            {"name": "models/gemini-2.5-flash-image", "displayName": "Nano Banana", "supportedGenerationMethods": ["generateContent"]},
+            {"name": "models/text-embedding-004", "displayName": "Embed", "supportedGenerationMethods": ["embedContent"]},
+            {"name": "models/gemini-4-neon", "displayName": "Gemini 4 Neon", "supportedGenerationMethods": ["generateContent"]},
+            {"name": "models/gemini-4-hydrogen", "displayName": "Gemini 4 Hydrogen", "supportedGenerationMethods": ["generateContent"]},
+        ]
+    }
+    monkeypatch.setattr(
+        httpx,
+        "get",
+        lambda url, params=None, timeout=None: httpx.Response(
+            status_code=200, json=sample_gemini, request=httpx.Request("GET", url)
+        ),
+    )
+    live_models = fetch_gemini_models()
+    assert [m["id"] for m in live_models] == ["gemini-4-hydrogen", "gemini-4-neon"]

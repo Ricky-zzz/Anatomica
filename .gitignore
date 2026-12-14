@@ -33,3 +33,10 @@ results/runs/*
 .idea/
 .DS_Store
 Thumbs.db
+
+# Presentation artifacts & temporary exports
+*.pptx
+*.ppt
+thesis/*.pdf
+thesis/slide_previews/
+

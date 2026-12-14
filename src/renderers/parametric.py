@@ -15,6 +15,9 @@ logger = logging.getLogger(__name__)
 class ParametricRenderer(BaseRenderer):
     """Arm 2: Parametric 3D Head model (FLAME 2023 Open / FLAME-compatible anatomical mesh)."""
 
+    _FLAME_CACHE: Dict[str, Dict[str, Any]] = {}
+    _MASK_CACHE: Dict[str, Dict[str, np.ndarray]] = {}
+
     def __init__(self, model_path: Optional[str] = None):
         self.model_path = Path(model_path) if model_path else settings.flame_model_path
 
@@ -309,14 +312,19 @@ class ParametricRenderer(BaseRenderer):
         return trimesh.Trimesh(vertices=np.array(verts), faces=np.array(faces), process=False)
 
     def _load_flame_masks(self, flame_dir: Path) -> Dict[str, np.ndarray]:
-        """Load optional FLAME_masks.pkl vertex region indices from the same directory."""
+        """Load optional FLAME_masks.pkl vertex region indices from the same directory (cached)."""
         masks_path = flame_dir / "FLAME_masks.pkl"
         if not masks_path.exists():
             return {}
+        cache_key = str(masks_path.resolve())
+        if cache_key in self._MASK_CACHE:
+            return self._MASK_CACHE[cache_key]
         try:
             with open(masks_path, "rb") as f:
                 raw = pickle.load(f, encoding="latin1")
-            return {k: np.asarray(v, dtype=np.int64) for k, v in raw.items()}
+            parsed = {k: np.asarray(v, dtype=np.int64) for k, v in raw.items()}
+            self._MASK_CACHE[cache_key] = parsed
+            return parsed
         except Exception as exc:
             logger.warning(f"Could not load FLAME_masks.pkl: {exc}")
             return {}
@@ -486,47 +494,27 @@ class ParametricRenderer(BaseRenderer):
         for idx in ring1_local:
             offsets[idx] = max_offset * 0.55
         hv += unit_dirs * offsets[:, None]
-        hair_rgb = (176, 178, 184) if is_geriatric else ((58, 44, 36) if is_female or is_other else (46, 34, 28))
+        hair_rgb = (130, 134, 142) if is_geriatric else ((58, 44, 36) if is_female or is_other else (46, 34, 28))
 
         parts: List[Tuple[str, Any]] = []
         cap_mesh = trimesh.Trimesh(vertices=hv, faces=local_faces, process=False)
         self._color_mesh(cap_mesh, (*hair_rgb, 255))
         parts.append(("flame_hair_cap", cap_mesh))
 
-        # Frontal side-framing locks (visible at z > -0.2, beside jaw/neck)
-        # NOTE: verts are post-scale/centered (eyes x=±0.22, ears x=±0.54,
-        # face y -1.3..+0.64, scalp top +0.94). Locks must sit at x≈±0.40
-        # outside the eye region to read as hair in frontal 512px.
+        # Seated crown bun for female archetypes (tucked naturally into the scalp silhouette
+        # without side-lock/sideburn tubes that clip through cheek/temple vertices).
         if is_female and age_label in ("child", "adolescent", "adult", "geriatric"):
-            for side in (1.0, -1.0):
-                top = np.array([side * 0.390, 0.280, 0.070])
-                bot_y = -0.300 if not is_geriatric else -0.220
-                bottom = np.array([side * 0.410, bot_y, -0.030])
-                lock = self._create_hair_lock(top, bottom, 0.065, 0.040)
-                self._color_mesh(lock, (*hair_rgb, 255))
-                parts.append((f"flame_hair_lock_{'left' if side > 0 else 'right'}", lock))
-            # High visible crown bun peeks above the head in frontal view (geriatric/adult female)
-            # NOTE: verts are already centered (head top ~+0.55 after neutral_scale);
-            # bun Y must clear that in frontal 512px or it stays hidden behind scalp.
             bun = trimesh.creation.icosphere(subdivisions=3, radius=1.0)
             bv = bun.vertices.copy()
-            bv[:, 0] *= 0.24
-            bv[:, 1] *= 0.24
-            bv[:, 2] *= 0.20
-            bv[:, 1] += 1.06 if is_geriatric else 1.04
-            bv[:, 2] -= 0.15
+            bv[:, 0] *= 0.27
+            bv[:, 1] *= 0.17
+            bv[:, 2] *= 0.22
+            crown_top_y = float(hv[:, 1].max())
+            bv[:, 1] += crown_top_y + 0.015
+            bv[:, 2] -= 0.24
             bun.vertices = bv
             self._color_mesh(bun, (*hair_rgb, 255))
             parts.append(("flame_hair_bun", bun))
-        elif not is_female and not is_other and age_label in ("child", "adolescent", "adult"):
-            # Short tapered sideburns (frontal temporal framing for males).
-            # Pushed proud of the scalp cap (cap offset ≤0.022) so they read in frontal 512px.
-            for side in (1.0, -1.0):
-                top = np.array([side * 0.412, 0.150, 0.100])
-                bottom = np.array([side * 0.418, -0.100, 0.070])
-                burn = self._create_hair_lock(top, bottom, 0.045, 0.030)
-                self._color_mesh(burn, (*hair_rgb, 255))
-                parts.append((f"flame_hair_sideburn_{'left' if side > 0 else 'right'}", burn))
         return parts
 
     def _create_smooth_brow_arch(
@@ -628,7 +616,7 @@ class ParametricRenderer(BaseRenderer):
         if is_infant:
             brow_rgb = (150, 120, 105)
         elif is_geriatric:
-            brow_rgb = (168, 168, 172)
+            brow_rgb = (124, 126, 132)
         else:
             brow_rgb = (52, 36, 30) if is_female else (40, 29, 24)
 
@@ -901,13 +889,22 @@ class ParametricRenderer(BaseRenderer):
         """Load official FLAME 2023 Open pickle + vertex masks and apply deterministic clinical traits."""
         import trimesh
 
-        with open(flame_file, "rb") as f:
-            flame_data = pickle.load(f, encoding="latin1")
+        cache_key = str(flame_file.resolve())
+        flame_data = self._FLAME_CACHE.get(cache_key)
+        if flame_data is None:
+            with open(flame_file, "rb") as f:
+                raw_flame = pickle.load(f, encoding="latin1")
+            flame_data = {
+                "v_template": np.asarray(raw_flame["v_template"], dtype=np.float64),
+                "f": np.asarray(raw_flame["f"], dtype=np.int64),
+                "shapedirs": np.asarray(raw_flame["shapedirs"], dtype=np.float64),
+            }
+            self._FLAME_CACHE[cache_key] = flame_data
 
         masks = self._load_flame_masks(flame_file.parent)
-        v_template = np.asarray(flame_data["v_template"], dtype=np.float64)
-        faces = np.asarray(flame_data["f"], dtype=np.int64)
-        shapedirs = np.asarray(flame_data["shapedirs"], dtype=np.float64)
+        v_template = flame_data["v_template"]
+        faces = flame_data["f"]
+        shapedirs = flame_data["shapedirs"]
 
         verts = v_template.copy()
         # Demographic shape betas on shape PCs (0..299); expression PCs (300..399) stay neutral.

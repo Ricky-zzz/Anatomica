@@ -106,13 +106,11 @@ Mayer (2001) demonstrated that learners retain and transfer knowledge better fro
 
 #### Application in the Study
 
-These three theories map directly to the evaluation dimensions: Jeffries (2012) and Watts et al. (2021) anchor clinical plausibility and sign fidelity; Sweller (1988) explains how even a stylized FLAME 3D face reduces extraneous load when cues are unambiguous; and Mayer (2001) justifies integrating visual patient representations alongside written scenario charts in Chansey HIS.
+These three theories map directly to the evaluation dimensions. Jeffries (2012) defines simulation fidelity as alignment between objectives, cues, and realism, which anchors clinical plausibility and sign fidelity. Watts et al. (2021) operationalizes that foundation into testable simulation-design criteria applied during evaluation. Sweller (1988) explains how even a stylized FLAME 3D face reduces extraneous load when cues are unambiguous. Mayer (2001) justifies integrating visual patient representations alongside written scenario charts in Chansey HIS.
 
 ---
 
 ### References
-
-Bambini, D. (2016). Writing a simulation scenario: A step-by-step guide. *AACN Advanced Critical Care*, *27*(1), 62–70. https://doi.org/10.4037/aacnacc2016986
 
 Brooks, T., Holynski, A., & Efros, A. A. (2023). InstructPix2Pix: Learning to follow image editing instructions. *Proceedings of the IEEE/CVF Conference on Computer Vision and Pattern Recognition (CVPR 2023)*, 18392–18402. https://doi.org/10.1109/CVPR52729.2023.01764
 

@@ -32,9 +32,10 @@ class Settings(BaseSettings):
     opencode_image_model: str = Field(default="gemini-nano-banana-2.1", validation_alias="OPENCODE_IMAGE_MODEL")
     llm_temperature: float = Field(default=0.1, validation_alias="LLM_TEMPERATURE")
 
-    # Optional Google AI Studio Free Tier fallback
+    # Optional Google AI Studio (LLM, VLM, and Arm 1 Image via Gemini / Nano Banana)
     gemini_api_key: str = Field(default="", validation_alias="GEMINI_API_KEY")
-    gemini_model: str = Field(default="gemini-2.5-flash", validation_alias="GEMINI_MODEL")
+    gemini_model: str = Field(default="gemini-4-hydrogen", validation_alias="GEMINI_MODEL")
+    gemini_image_model: str = Field(default="gemini-2.5-flash-image", validation_alias="GEMINI_IMAGE_MODEL")
 
     # Cloudflare Workers AI Free Tier (Arm 1 Diffusion: FLUX.1 Schnell / SDXL)
     cloudflare_account_id: str = Field(default="", validation_alias="CLOUDFLARE_ACCOUNT_ID")

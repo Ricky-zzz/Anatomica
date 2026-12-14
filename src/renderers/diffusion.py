@@ -61,7 +61,7 @@ def _load_signs_lookup() -> Dict[str, dict]:
 
 
 class DiffusionRenderer(BaseRenderer):
-    """Arm 1: Diffusion / Multimodal Image face generation via OpenCode, NVIDIA NIM, or Cloudflare."""
+    """Arm 1: Diffusion / Multimodal Image face generation via Gemini, OpenCode, NVIDIA NIM, or Cloudflare."""
 
     def __init__(
         self,
@@ -71,14 +71,18 @@ class DiffusionRenderer(BaseRenderer):
         provider: Optional[str] = None,
         opencode_api_key: Optional[str] = None,
         nvidia_api_key: Optional[str] = None,
+        gemini_api_key: Optional[str] = None,
     ):
         self.provider = (provider or settings.image_provider or "cloudflare").strip().lower()
         self.account_id = account_id if account_id is not None else settings.cloudflare_account_id
         self.api_token = api_token if api_token is not None else settings.cloudflare_api_token
         self.opencode_api_key = opencode_api_key if opencode_api_key is not None else settings.opencode_api_key
         self.nvidia_api_key = nvidia_api_key if nvidia_api_key is not None else settings.nvidia_api_key
+        self.gemini_api_key = gemini_api_key if gemini_api_key is not None else settings.gemini_api_key
         if model:
             self.model = model
+        elif self.provider == "gemini":
+            self.model = settings.gemini_image_model
         elif self.provider == "opencode":
             self.model = settings.opencode_image_model
         elif self.provider == "nvidia":
@@ -93,6 +97,8 @@ class DiffusionRenderer(BaseRenderer):
         low = (self.model or "").lower()
         if self.provider == "opencode":
             return True
+        if self.provider == "gemini":
+            return "imagen" not in low
         if self.provider == "nvidia":
             return any(tag in low for tag in ("flux-3", "flux-2", "flux.2", "kontext"))
         return "flux-2" in low
@@ -100,6 +106,8 @@ class DiffusionRenderer(BaseRenderer):
     def _is_configured(self) -> bool:
         if self.provider == "offline":
             return False
+        if self.provider == "gemini":
+            return is_configured_secret(self.gemini_api_key)
         if self.provider == "opencode":
             return is_configured_secret(self.opencode_api_key)
         if self.provider == "nvidia":
@@ -162,7 +170,9 @@ class DiffusionRenderer(BaseRenderer):
 
         try:
             edit_src = source_image_path if use_edit else None
-            if self.provider == "opencode":
+            if self.provider == "gemini":
+                image_bytes = self._call_gemini(prompt, source_image_path=edit_src)
+            elif self.provider == "opencode":
                 image_bytes = self._call_opencode_image(prompt, source_image_path=edit_src)
             elif self.provider == "nvidia":
                 image_bytes = self._call_nvidia(prompt, source_image_path=edit_src)
@@ -195,6 +205,49 @@ class DiffusionRenderer(BaseRenderer):
                 generation_time_ms=elapsed_ms,
                 error=str(exc),
             )
+
+    def _call_gemini(
+        self,
+        prompt: str,
+        source_image_path: Optional[Path] = None,
+    ) -> bytes:
+        """Invoke Google AI Studio Gemini / Imagen image generation (supports Nano Banana image editing)."""
+        from google import genai
+        from google.genai import types
+
+        client = genai.Client(api_key=self.gemini_api_key)
+        model_id = self.model or settings.gemini_image_model
+
+        if model_id.lower().startswith("imagen-"):
+            response = client.models.generate_images(
+                model=model_id,
+                prompt=prompt,
+                config=types.GenerateImagesConfig(number_of_images=1),
+            )
+            generated = getattr(response, "generated_images", None) or []
+            if generated and getattr(generated[0], "image", None) and getattr(generated[0].image, "image_bytes", None):
+                return generated[0].image.image_bytes
+            raise ValueError(f"Gemini Imagen response contained no image bytes: {response}")
+
+        contents: List[object] = [prompt]
+        if source_image_path is not None and source_image_path.exists():
+            contents.append(types.Part.from_bytes(data=source_image_path.read_bytes(), mime_type="image/png"))
+
+        response = client.models.generate_content(
+            model=model_id,
+            contents=contents,
+            config=types.GenerateContentConfig(response_modalities=["TEXT", "IMAGE"]),
+        )
+        for cand in getattr(response, "candidates", None) or []:
+            content = getattr(cand, "content", None)
+            for part in getattr(content, "parts", None) or []:
+                inline = getattr(part, "inline_data", None)
+                data = getattr(inline, "data", None) if inline is not None else None
+                if isinstance(data, bytes) and data:
+                    return data
+                if isinstance(data, str) and data:
+                    return base64.b64decode(data)
+        raise ValueError(f"Gemini image response contained no image data for model {model_id}")
 
     def _call_opencode_image(
         self,

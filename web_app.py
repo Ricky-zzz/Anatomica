@@ -10,7 +10,7 @@ import uvicorn
 from config.settings import is_configured_secret, settings
 from src.pipeline.orchestrator import GenerationPipeline
 from src.schema.trait_schema import TraitSchema
-from src.utils.llm_client import fetch_opencode_models
+from src.utils.llm_client import fetch_opencode_models, get_available_llm_models
 from src.utils.run_store import (
     clear_all_runs,
     compute_insights,
@@ -31,6 +31,8 @@ settings.runs_dir.mkdir(parents=True, exist_ok=True)
 settings.logs_dir.mkdir(parents=True, exist_ok=True)
 
 DEFAULT_IMAGE_MODELS = [
+    {"id": "gemini-2.5-flash-image", "label": "Gemini 2.5 Flash Image (Google AI Studio)", "provider": "gemini"},
+    {"id": "gemini-3.1-flash-image-preview", "label": "Gemini 3.1 Flash Image (Google AI Studio)", "provider": "gemini"},
     {"id": "gemini-nano-banana-2.1", "label": "Nano Banana 2.1 (OpenCode)", "provider": "opencode"},
     {"id": "grok-imagine-image-2.0", "label": "Grok Imagine 2.0 (OpenCode)", "provider": "opencode"},
     {"id": "black-forest-labs/flux-3-image-klein", "label": "FLUX 3 Image Klein (NVIDIA NIM)", "provider": "nvidia"},
@@ -42,6 +44,9 @@ DEFAULT_IMAGE_MODELS = [
 
 app = FastAPI(title="Anatomica Studio", version="1.0.0")
 app.mount("/results", StaticFiles(directory=str(settings.results_dir)), name="results")
+VENDOR_DIR = WEB_DIR / "vendor"
+if VENDOR_DIR.exists():
+    app.mount("/vendor", StaticFiles(directory=str(VENDOR_DIR)), name="vendor")
 
 
 class RunRequest(BaseModel):
@@ -69,12 +74,17 @@ def index():
 @app.get("/api/config")
 def get_config():
     flame_exists = settings.flame_model_path.exists() or (settings.flame_model_path.parent / "flame2023_Open.pkl").exists()
+    llm_prov = (settings.llm_provider or "opencode").strip().lower()
+    default_model = settings.gemini_model if llm_prov == "gemini" else settings.opencode_model
     return {
         "llm_provider": settings.llm_provider,
         "vlm_provider": settings.vlm_provider,
         "image_provider": settings.image_provider,
+        "default_model": default_model,
         "opencode_model": settings.opencode_model,
         "opencode_image_model": settings.opencode_image_model,
+        "gemini_model": settings.gemini_model,
+        "gemini_image_model": settings.gemini_image_model,
         "nvidia_image_model": settings.nvidia_image_model,
         "cloudflare_image_model": settings.cloudflare_image_model,
         "temperature": settings.llm_temperature,
@@ -86,7 +96,7 @@ def get_config():
         ),
         "gemini_configured": is_configured_secret(settings.gemini_api_key),
         "flame_native": flame_exists,
-        "models": fetch_opencode_models(),
+        "models": get_available_llm_models(),
         "image_models": DEFAULT_IMAGE_MODELS,
     }
 
