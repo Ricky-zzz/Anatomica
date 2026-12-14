@@ -368,6 +368,44 @@ def test_gemini_image_generate_and_edit(monkeypatch, tmp_path):
 
     assert gm._call_gemini("edit ptosis", source_image_path=src) == b"gemini-png"
     assert len(calls[-1]["contents"]) == 2
+    assert calls[-1]["config"].image_config.image_size == "512"
+
+
+def test_gemini_image_size_normalization_and_fallback(monkeypatch):
+    from types import SimpleNamespace
+    import google.genai as genai_mod
+    from config.settings import settings
+
+    assert DiffusionRenderer._normalize_gemini_image_size("0.5K") == "512"
+    assert DiffusionRenderer._normalize_gemini_image_size("512px") == "512"
+    assert DiffusionRenderer._normalize_gemini_image_size("1k") == "1K"
+
+    calls = []
+
+    class FakeModels:
+        def generate_content(self, model=None, contents=None, config=None):
+            calls.append(config)
+            if getattr(config, "image_config", None) is not None:
+                raise ValueError("INVALID_ARGUMENT: image_size 512 is not supported by this model")
+            part = SimpleNamespace(inline_data=SimpleNamespace(data=b"fallback-png"))
+            return SimpleNamespace(candidates=[SimpleNamespace(content=SimpleNamespace(parts=[part]))])
+
+    class FakeClient:
+        def __init__(self, api_key=None):
+            self.models = FakeModels()
+
+    monkeypatch.setattr(genai_mod, "Client", FakeClient)
+    monkeypatch.setattr(settings, "gemini_image_size", "0.5K")
+
+    gm = DiffusionRenderer(
+        provider="gemini",
+        model="gemini-nano-banana-3",
+        gemini_api_key="AIzaSyTestKey123456",
+    )
+    assert gm._call_gemini("clinical portrait") == b"fallback-png"
+    assert len(calls) == 2
+    assert calls[0].image_config.image_size == "512"
+    assert calls[1].image_config is None
 
 
 def test_gemini_llm_models_and_override_fallback(monkeypatch):

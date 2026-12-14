@@ -86,6 +86,10 @@ def test_stream_compare_and_web_endpoints(tmp_path, monkeypatch):
     assert "confirmDeleteRun" in html_resp.text
     assert "confirmClearAll" in html_resp.text
     assert "delete-modal" in html_resp.text
+    assert 'id="nav-library" class="nav-btn' in html_resp.text
+    assert 'id="nav-insights" class="nav-btn' in html_resp.text
+    assert "insights-kpi-grid" in html_resp.text
+    assert "insights-sign-tbody" in html_resp.text
 
     del_resp = client.delete(f"/api/runs/{run_id}?delete_results=true")
     assert del_resp.status_code == 200
@@ -244,3 +248,129 @@ def test_delete_endpoints_keep_results_and_clear_all(tmp_path, monkeypatch):
     assert client.get("/api/runs").json() == {"runs": [], "result_files_count": 0}
     assert (arm1_dir / ".gitkeep").exists()
     assert (runs_dir / ".gitkeep").exists()
+
+
+def test_insights_clinical_metrics_and_per_sign_breakdown(tmp_path, monkeypatch):
+    runs_dir = tmp_path / "runs"
+    runs_dir.mkdir(parents=True)
+    monkeypatch.setattr(settings, "runs_dir", runs_dir)
+
+    save_run({
+        "run_id": "run_clinical_1",
+        "created_at": "2026-12-14T10:00:00",
+        "title": "Right droop + epiphora",
+        "prompt": "adult female with right facial droop and epiphora, monk_4",
+        "mode": "compare",
+        "category": "Asymmetric",
+        "schema": {
+            "sex": "female",
+            "age": "adult",
+            "skin_tone": "monk_4",
+            "signs": [
+                {"sign": "facial_droop", "severity": "moderate", "region": "face", "laterality": "right"},
+                {"sign": "epiphora", "severity": "moderate", "region": "eye", "laterality": "right"},
+            ],
+        },
+        "agent_traces": {
+            "parse": {"schema_first_try": True, "duration_ms": 2000.0, "total_tokens": 600},
+        },
+        "arms": {
+            "arm1": {
+                "status": "success",
+                "is_mock": False,
+                "steps": [{"id": "render", "duration_ms": 80000.0}],
+                "verification": {
+                    "present_signs": ["epiphora"],
+                    "missing_signs": ["facial_droop"],
+                    "extra_signs": ["left_facial_droop"],
+                    "skin_tone_evaluated": "monk_6",
+                    "plausibility_score_1_to_5": 2,
+                },
+                "attempt_history": [
+                    {
+                        "attempt": 1,
+                        "error": None,
+                        "verification": {
+                            "present_signs": ["epiphora"],
+                            "missing_signs": ["facial_droop"],
+                            "extra_signs": [],
+                        },
+                    }
+                ],
+                "metrics": {
+                    "time_s": 100.0,
+                    "tokens": 10000,
+                    "schema_first_try": True,
+                    "accuracy_passed": False,
+                    "recall_rate": 0.5,
+                    "fixes_before_render": 2,
+                },
+            },
+            "arm2": {
+                "status": "success",
+                "is_mock": False,
+                "steps": [{"id": "render", "duration_ms": 2500.0}],
+                "verification": {
+                    "present_signs": ["facial_droop", "epiphora"],
+                    "missing_signs": [],
+                    "extra_signs": [],
+                    "skin_tone_evaluated": "monk_4",
+                    "plausibility_score_1_to_5": 4,
+                },
+                "attempt_history": [
+                    {
+                        "attempt": 1,
+                        "error": None,
+                        "verification": {
+                            "present_signs": ["facial_droop", "epiphora"],
+                            "missing_signs": [],
+                            "extra_signs": [],
+                        },
+                    }
+                ],
+                "metrics": {
+                    "time_s": 10.0,
+                    "tokens": 2500,
+                    "schema_first_try": True,
+                    "accuracy_passed": True,
+                    "recall_rate": 1.0,
+                    "fixes_before_render": 0,
+                },
+            },
+        },
+    })
+
+    client = TestClient(web_app.app)
+    resp = client.get("/api/insights")
+    assert resp.status_code == 200
+    data = resp.json()
+
+    assert data["total_runs"] == 1
+    assert data["paired_runs"] == 1
+    assert data["head_to_head"]["arm2_speedup_x"] == 10.0
+    assert data["head_to_head"]["arm2_wins_recall"] == 1
+    assert data["head_to_head"]["arm1_wins_recall"] == 0
+    assert data["parser"]["valid_first_try_pct"] == 100.0
+
+    a1, a2 = data["arm1"], data["arm2"]
+    assert a1["first_pass_pct"] == 0.0
+    assert a2["first_pass_pct"] == 100.0
+    assert a1["avg_plausibility"] == 2.0
+    assert a2["avg_plausibility"] == 4.0
+    assert a1["monk_match_pct"] == 0.0
+    assert a1["avg_monk_drift"] == 2.0
+    assert a1["skin_tone_mismatches"] == 1
+    assert a2["monk_match_pct"] == 100.0
+    assert a2["avg_monk_drift"] == 0.0
+    assert a1["hallucination_rate_pct"] == 100.0
+    assert a2["hallucination_rate_pct"] == 0.0
+    assert a1["median_render_s"] == 80.0
+    assert a2["median_render_s"] == 2.5
+    assert a1["top_missed_signs"] == [{"sign": "facial_droop", "count": 1}]
+    assert a1["top_extra_signs"] == [{"sign": "left_facial_droop", "count": 1}]
+
+    by_sign = {row["sign"]: row for row in data["by_sign"]}
+    assert by_sign["facial_droop"]["arm1_recall_pct"] == 0.0
+    assert by_sign["facial_droop"]["arm2_recall_pct"] == 100.0
+    assert by_sign["epiphora"]["arm1_recall_pct"] == 100.0
+    assert by_sign["epiphora"]["arm2_recall_pct"] == 100.0

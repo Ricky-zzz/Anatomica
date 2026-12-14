@@ -2,6 +2,7 @@ import csv
 import io
 import json
 from pathlib import Path
+import re
 import statistics
 from typing import Any, Dict, List, Optional
 from config.settings import settings
@@ -257,25 +258,100 @@ def _classify_run_category(schema_dict: Dict[str, Any]) -> str:
     return "Symmetric"
 
 
+def _parse_monk_tier(value: Any) -> Optional[int]:
+    if not value:
+        return None
+    m = re.search(r"monk_?(10|[1-9])", str(value).lower())
+    return int(m.group(1)) if m else None
+
+
+def _attempt_passed(expected_signs: List[str], verification: Optional[Dict[str, Any]]) -> bool:
+    if not isinstance(verification, dict):
+        return False
+    present = set(verification.get("present_signs") or [])
+    missing = list(verification.get("missing_signs") or [])
+    extra = list(verification.get("extra_signs") or [])
+    if not expected_signs:
+        return len(extra) == 0
+    return len(missing) == 0 and all(s in present for s in expected_signs)
+
+
 def compute_insights() -> Dict[str, Any]:
-    """Aggregate Arm 1 vs Arm 2 performance, reliability, and sign-category metrics."""
+    """Aggregate Arm 1 vs Arm 2 clinical fidelity, latency, cost, and diagnostic telemetry."""
     runs = list_runs(limit=500)
 
+    def _new_arm_bucket() -> Dict[str, Any]:
+        return {
+            "times_s": [],
+            "render_times_s": [],
+            "tokens": [],
+            "first_try": [],
+            "first_pass": [],
+            "acc_passed": [],
+            "acc_rates": [],
+            "fixes": [],
+            "plausibility": [],
+            "monk_match": [],
+            "monk_drift": [],
+            "hallucinated": [],
+            "fallback_count": 0,
+            "skin_tone_mismatches": 0,
+            "missed_signs": {},
+            "extra_signs": {},
+            "failures": {},
+        }
+
     arm_stats: Dict[str, Dict[str, Any]] = {
-        "arm1": {"times_s": [], "tokens": [], "first_try": [], "acc_passed": [], "acc_rates": [], "fixes": [], "failures": {}},
-        "arm2": {"times_s": [], "tokens": [], "first_try": [], "acc_passed": [], "acc_rates": [], "fixes": [], "failures": {}},
+        "arm1": _new_arm_bucket(),
+        "arm2": _new_arm_bucket(),
     }
     by_category: Dict[str, Dict[str, Any]] = {}
+    by_sign: Dict[str, Dict[str, Any]] = {}
+    parser_first_try: List[float] = []
+    parser_ms: List[float] = []
+    parser_tokens: List[int] = []
+
+    paired_runs = 0
+    arm1_wins_recall = 0
+    arm2_wins_recall = 0
+    ties_recall = 0
 
     for run in runs:
-        cat = run.get("category") or _classify_run_category(run.get("schema") or {})
+        schema = run.get("schema") or {}
+        cat = run.get("category") or _classify_run_category(schema)
         cat_bucket = by_category.setdefault(
             cat,
-            {"category": cat, "count": 0, "arm1_times": [], "arm2_times": [], "arm1_acc": [], "arm2_acc": []},
+            {
+                "category": cat,
+                "count": 0,
+                "arm1_times": [],
+                "arm2_times": [],
+                "arm1_acc": [],
+                "arm2_acc": [],
+                "arm1_recall": [],
+                "arm2_recall": [],
+            },
         )
         cat_bucket["count"] += 1
 
+        parse_trace = (run.get("agent_traces") or {}).get("parse") or {}
+        if parse_trace:
+            parser_first_try.append(1.0 if parse_trace.get("schema_first_try", True) else 0.0)
+            if parse_trace.get("duration_ms") is not None:
+                parser_ms.append(float(parse_trace.get("duration_ms") or 0.0))
+            if parse_trace.get("total_tokens") is not None:
+                parser_tokens.append(int(parse_trace.get("total_tokens") or 0))
+
+        expected_monk = _parse_monk_tier(schema.get("skin_tone"))
+        expected_signs = [
+            s.get("sign")
+            for s in (schema.get("signs") or [])
+            if isinstance(s, dict) and s.get("sign")
+        ]
+
         arms = run.get("arms") or {}
+        arm_recalls_this_run: Dict[str, float] = {}
+
         for arm_key in ("arm1", "arm2"):
             arm_data = arms.get(arm_key)
             if not arm_data:
@@ -288,30 +364,119 @@ def compute_insights() -> Dict[str, Any]:
                 s["failures"][step] = s["failures"].get(step, 0) + 1
                 continue
 
+            if arm_data.get("status") == "fallback" or arm_data.get("is_mock"):
+                s["fallback_count"] += 1
+
             time_s = float(m.get("time_s") or 0.0)
             tokens = int(m.get("tokens") or 0)
+            fixes = int(m.get("fixes_before_render") or 0)
+            acc_passed = bool(m.get("accuracy_passed", False))
+            recall_rate = float(m.get("recall_rate", 1.0 if acc_passed else 0.0))
+
             s["times_s"].append(time_s)
             s["tokens"].append(tokens)
             s["first_try"].append(1.0 if m.get("schema_first_try", True) else 0.0)
-            s["acc_passed"].append(1.0 if m.get("accuracy_passed", False) else 0.0)
-            s["acc_rates"].append(float(m.get("recall_rate", 1.0 if m.get("accuracy_passed") else 0.0)))
-            s["fixes"].append(int(m.get("fixes_before_render") or 0))
+            s["acc_passed"].append(1.0 if acc_passed else 0.0)
+            s["acc_rates"].append(recall_rate)
+            s["fixes"].append(fixes)
+            arm_recalls_this_run[arm_key] = recall_rate
+
+            # Pure render duration from step telemetry
+            for st in arm_data.get("steps") or []:
+                if isinstance(st, dict) and st.get("id") == "render" and st.get("duration_ms") is not None:
+                    s["render_times_s"].append(float(st["duration_ms"]) / 1000.0)
+                    break
+
+            # First-pass accuracy (Attempt 1 without retry loops)
+            attempts = arm_data.get("attempt_history") or []
+            if attempts and isinstance(attempts[0], dict) and isinstance(attempts[0].get("verification"), dict):
+                first_ok = _attempt_passed(expected_signs, attempts[0]["verification"]) and not attempts[0].get("error")
+            else:
+                first_ok = acc_passed and fixes == 0
+            s["first_pass"].append(1.0 if first_ok else 0.0)
+
+            # Verification clinical details (plausibility, skin tone, missing/extra signs)
+            ver = arm_data.get("verification") or {}
+            if isinstance(ver, dict):
+                plaus = ver.get("plausibility_score_1_to_5")
+                if isinstance(plaus, (int, float)) and 1 <= float(plaus) <= 5:
+                    s["plausibility"].append(float(plaus))
+
+                eval_monk = _parse_monk_tier(ver.get("skin_tone_evaluated"))
+                if expected_monk is not None and eval_monk is not None:
+                    drift = abs(expected_monk - eval_monk)
+                    s["monk_drift"].append(drift)
+                    s["monk_match"].append(1.0 if drift <= 1 else 0.0)
+                    if drift >= 2:
+                        s["skin_tone_mismatches"] += 1
+
+                extra_signs = [str(x) for x in (ver.get("extra_signs") or []) if x]
+                s["hallucinated"].append(1.0 if extra_signs else 0.0)
+                for ex in extra_signs:
+                    s["extra_signs"][ex] = s["extra_signs"].get(ex, 0) + 1
+
+                missing_signs = [str(x) for x in (ver.get("missing_signs") or []) if x]
+                for ms in missing_signs:
+                    s["missed_signs"][ms] = s["missed_signs"].get(ms, 0) + 1
+
+                present_set = set(ver.get("present_signs") or [])
+                missing_set = set(missing_signs)
+                for sign_id in expected_signs:
+                    sb = by_sign.setdefault(
+                        sign_id,
+                        {"sign": sign_id, "arm1_hits": 0, "arm1_total": 0, "arm2_hits": 0, "arm2_total": 0},
+                    )
+                    sb[f"{arm_key}_total"] += 1
+                    if sign_id in present_set and sign_id not in missing_set:
+                        sb[f"{arm_key}_hits"] += 1
 
             cat_bucket[f"{arm_key}_times"].append(time_s)
-            cat_bucket[f"{arm_key}_acc"].append(1.0 if m.get("accuracy_passed", False) else 0.0)
+            cat_bucket[f"{arm_key}_acc"].append(1.0 if acc_passed else 0.0)
+            cat_bucket[f"{arm_key}_recall"].append(recall_rate)
+
+        if "arm1" in arm_recalls_this_run and "arm2" in arm_recalls_this_run:
+            paired_runs += 1
+            r1 = arm_recalls_this_run["arm1"]
+            r2 = arm_recalls_this_run["arm2"]
+            if r2 > r1 + 1e-6:
+                arm2_wins_recall += 1
+            elif r1 > r2 + 1e-6:
+                arm1_wins_recall += 1
+            else:
+                ties_recall += 1
+
+    def _top_counts(d: Dict[str, int], limit: int = 5) -> List[Dict[str, Any]]:
+        return [{"sign": k, "count": v} for k, v in sorted(d.items(), key=lambda kv: (-kv[1], kv[0]))[:limit]]
 
     def summarize(s: Dict[str, Any]) -> Dict[str, Any]:
         n = len(s["times_s"])
         return {
             "runs": n,
             "median_time_s": round(statistics.median(s["times_s"]), 2) if n else 0.0,
+            "median_render_s": round(statistics.median(s["render_times_s"]), 2) if s["render_times_s"] else None,
             "median_tokens": int(round(statistics.median(s["tokens"]))) if n else 0,
             "valid_first_try_pct": round(100.0 * sum(s["first_try"]) / n, 1) if n else 0.0,
+            "first_pass_pct": round(100.0 * sum(s["first_pass"]) / n, 1) if n else 0.0,
             "accuracy_passed_pct": round(100.0 * sum(s["acc_passed"]) / n, 1) if n else 0.0,
             "avg_recall_pct": round(100.0 * sum(s["acc_rates"]) / n, 1) if n else 0.0,
             "avg_fixes": round(sum(s["fixes"]) / n, 2) if n else 0.0,
+            "avg_plausibility": round(sum(s["plausibility"]) / len(s["plausibility"]), 2) if s["plausibility"] else None,
+            "monk_match_pct": round(100.0 * sum(s["monk_match"]) / len(s["monk_match"]), 1) if s["monk_match"] else None,
+            "avg_monk_drift": round(sum(s["monk_drift"]) / len(s["monk_drift"]), 2) if s["monk_drift"] else None,
+            "hallucination_rate_pct": round(100.0 * sum(s["hallucinated"]) / len(s["hallucinated"]), 1) if s["hallucinated"] else 0.0,
+            "fallback_count": s["fallback_count"],
+            "skin_tone_mismatches": s["skin_tone_mismatches"],
+            "top_missed_signs": _top_counts(s["missed_signs"]),
+            "top_extra_signs": _top_counts(s["extra_signs"]),
             "failures": s["failures"],
         }
+
+    arm1_summary = summarize(arm_stats["arm1"])
+    arm2_summary = summarize(arm_stats["arm2"])
+
+    speedup_x = None
+    if arm1_summary["median_time_s"] > 0 and arm2_summary["median_time_s"] > 0:
+        speedup_x = round(arm1_summary["median_time_s"] / arm2_summary["median_time_s"], 1)
 
     category_rows = []
     for cat_name, b in by_category.items():
@@ -323,14 +488,49 @@ def compute_insights() -> Dict[str, Any]:
                 "arm2_median_s": round(statistics.median(b["arm2_times"]), 2) if b["arm2_times"] else None,
                 "arm1_acc_pct": round(100.0 * sum(b["arm1_acc"]) / len(b["arm1_acc"]), 1) if b["arm1_acc"] else None,
                 "arm2_acc_pct": round(100.0 * sum(b["arm2_acc"]) / len(b["arm2_acc"]), 1) if b["arm2_acc"] else None,
+                "arm1_recall_pct": round(100.0 * sum(b["arm1_recall"]) / len(b["arm1_recall"]), 1) if b["arm1_recall"] else None,
+                "arm2_recall_pct": round(100.0 * sum(b["arm2_recall"]) / len(b["arm2_recall"]), 1) if b["arm2_recall"] else None,
+            }
+        )
+
+    sign_rows = []
+    for sign_id, sb in sorted(
+        by_sign.items(),
+        key=lambda kv: (-(kv[1]["arm1_total"] + kv[1]["arm2_total"]), kv[0]),
+    ):
+        sign_rows.append(
+            {
+                "sign": sign_id,
+                "appearances": max(sb["arm1_total"], sb["arm2_total"]),
+                "arm1_hits": sb["arm1_hits"],
+                "arm1_total": sb["arm1_total"],
+                "arm1_recall_pct": round(100.0 * sb["arm1_hits"] / sb["arm1_total"], 1) if sb["arm1_total"] else None,
+                "arm2_hits": sb["arm2_hits"],
+                "arm2_total": sb["arm2_total"],
+                "arm2_recall_pct": round(100.0 * sb["arm2_hits"] / sb["arm2_total"], 1) if sb["arm2_total"] else None,
             }
         )
 
     return {
         "total_runs": len(runs),
-        "arm1": summarize(arm_stats["arm1"]),
-        "arm2": summarize(arm_stats["arm2"]),
+        "paired_runs": paired_runs,
+        "head_to_head": {
+            "paired_runs": paired_runs,
+            "arm2_speedup_x": speedup_x,
+            "arm1_wins_recall": arm1_wins_recall,
+            "arm2_wins_recall": arm2_wins_recall,
+            "ties_recall": ties_recall,
+        },
+        "parser": {
+            "runs": len(parser_first_try),
+            "valid_first_try_pct": round(100.0 * sum(parser_first_try) / len(parser_first_try), 1) if parser_first_try else None,
+            "median_ms": round(statistics.median(parser_ms), 1) if parser_ms else None,
+            "median_tokens": int(round(statistics.median(parser_tokens))) if parser_tokens else None,
+        },
+        "arm1": arm1_summary,
+        "arm2": arm2_summary,
         "by_category": category_rows,
+        "by_sign": sign_rows,
     }
 
 

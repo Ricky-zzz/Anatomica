@@ -3,8 +3,20 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Anatomica - Patient Visualization</title>
-  <script src="https://cdn.tailwindcss.com"></script>
+  <title>anatomica — patient visualization</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500;600&family=Source+Serif+4:ital,opsz,wght@0,8..60,400;0,8..60,600;1,8..60,400&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/styles.css" />
+  <script>
+    (function () {
+      try {
+        var pref = localStorage.getItem('anatomica-theme') || 'system';
+        var isDark = pref === 'dark' || (pref === 'system' && window.matchMedia('(prefers-color-scheme: dark)').matches);
+        if (isDark) document.documentElement.classList.add('dark');
+      } catch (e) {}
+    })();
+  </script>
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.4/dist/chart.umd.min.js"></script>
   <script type="importmap">
     {
@@ -14,288 +26,429 @@
       }
     }
   </script>
-  <style>
-    body { font-family: system-ui, -apple-system, "Segoe UI", sans-serif; }
-    .spinner {
-      width: 14px; height: 14px;
-      border: 2px solid #bbf7d0; border-top-color: #15803d;
-      border-radius: 50%; animation: spin 0.7s linear infinite; display: inline-block;
-    }
-    @keyframes spin { to { transform: rotate(360deg); } }
-    .viewer-canvas { width: 100%; height: 290px; display: block; border-radius: 12px; cursor: grab; }
-    .viewer-canvas:active { cursor: grabbing; }
-  </style>
 </head>
-<body class="bg-white text-slate-900 h-screen overflow-hidden flex">
+<body>
+  <!-- Single tasteful halftone corner accent -->
+  <div class="halftone-corner" aria-hidden="true"></div>
 
-  <!-- Left Sidebar -->
-  <aside id="sidebar" class="w-64 shrink-0 bg-emerald-50/40 border-r border-emerald-100 flex flex-col justify-between transition-all duration-200">
-    <div class="p-3.5 space-y-4 overflow-y-auto flex-1">
-      <!-- Brand -->
-      <div class="flex items-center px-1.5 pt-1">
-        <div class="flex items-center gap-2.5">
-          <div class="w-8 h-8 rounded-lg bg-emerald-700 text-white flex items-center justify-center text-sm font-bold">
-            A
-          </div>
+  <!-- Mobile Sticky Topbar (<1024px) -->
+  <header class="mobile-topbar">
+    <button type="button" onclick="showView('composer')" class="brand-name" style="display:inline-flex;align-items:center;gap:0.5rem;">
+      <span class="brand-mark">A</span>
+      <span>anatomica</span>
+    </button>
+    <div style="display:flex;align-items:center;gap:0.65rem;">
+      <div class="theme-switch" role="group" aria-label="Theme">
+        <button type="button" data-theme-choice="light" onclick="setTheme('light', event)" class="theme-btn">lt</button>
+        <button type="button" data-theme-choice="dark" onclick="setTheme('dark', event)" class="theme-btn">dk</button>
+        <button type="button" data-theme-choice="system" onclick="setTheme('system', event)" class="theme-btn">sys</button>
+      </div>
+      <button type="button" onclick="toggleMobileMenu(true)" class="btn-secondary" aria-label="Open menu">menu</button>
+    </div>
+  </header>
+
+  <!-- Mobile Full-Screen Overlay Menu -->
+  <div id="mobile-overlay" class="mobile-overlay hidden" role="dialog" aria-modal="true" aria-label="Navigation menu">
+    <div style="display:flex;align-items:center;justify-content:space-between;padding-bottom:1rem;border-bottom:1px solid var(--gray-200);">
+      <div style="display:flex;align-items:center;gap:0.65rem;">
+        <span class="brand-mark">A</span>
+        <div>
+          <div class="brand-name">anatomica</div>
+          <div class="brand-sub">chansey face lab</div>
+        </div>
+      </div>
+      <button type="button" onclick="toggleMobileMenu(false)" class="btn-secondary">close</button>
+    </div>
+
+    <nav class="nav-group" aria-label="Mobile primary">
+      <button type="button" onclick="showView('composer'); toggleMobileMenu(false);" data-nav="composer" class="nav-item">
+        <span class="nav-arrow" aria-hidden="true">→</span><span>new patient</span>
+      </button>
+      <button type="button" onclick="showView('library'); toggleMobileMenu(false);" data-nav="library" class="nav-item">
+        <span class="nav-arrow" aria-hidden="true">→</span><span>library</span>
+      </button>
+      <button type="button" onclick="showView('insights'); toggleMobileMenu(false);" data-nav="insights" class="nav-item">
+        <span class="nav-arrow" aria-hidden="true">→</span><span>telemetry</span>
+      </button>
+    </nav>
+
+    <div class="recents-section">
+      <div class="recents-head">
+        <span class="micro-label">recents</span>
+      </div>
+      <div id="mobile-recents-list" class="recents-list"></div>
+    </div>
+  </div>
+
+  <div class="app-shell">
+    <!-- Fixed Left Sidebar (>=1024px) -->
+    <aside id="sidebar" class="sidebar" aria-label="Sidebar">
+      <div class="sidebar-scroll">
+        <!-- Brand -->
+        <div class="brand-block">
+          <div class="brand-mark" aria-hidden="true">A</div>
           <div>
-            <div class="font-semibold text-sm leading-tight text-slate-900">Anatomica</div>
-            <div class="text-[11px] text-slate-500">Chansey Face Lab</div>
+            <div class="brand-name">anatomica</div>
+            <div class="brand-sub">chansey face lab</div>
           </div>
+        </div>
+
+        <!-- Primary Nav -->
+        <nav class="nav-group" aria-label="Primary">
+          <button type="button" onclick="showView('composer')" id="nav-composer" data-nav="composer" class="nav-item is-active">
+            <span class="nav-arrow" aria-hidden="true">→</span><span>new patient</span>
+          </button>
+          <button type="button" onclick="showView('library')" id="nav-library" data-nav="library" class="nav-item">
+            <span class="nav-arrow" aria-hidden="true">→</span><span>library</span>
+          </button>
+          <button type="button" onclick="showView('insights')" id="nav-insights" data-nav="insights" class="nav-item">
+            <span class="nav-arrow" aria-hidden="true">→</span><span>telemetry</span>
+          </button>
+
+          <div class="search-wrap">
+            <span class="search-icon" aria-hidden="true">/</span>
+            <input id="sidebar-search" type="text" placeholder="search cases" oninput="handleSearch(this.value)" class="search-input" aria-label="Search cases" />
+          </div>
+        </nav>
+
+        <!-- Recents -->
+        <div class="recents-section">
+          <div class="recents-head">
+            <span class="micro-label">recents</span>
+            <button id="clear-all-sidebar-btn" type="button" onclick="confirmClearAll()" class="btn-link hidden" style="font-size:9.5px;" title="Delete all chats and results">
+              clear
+            </button>
+          </div>
+          <div id="recents-list" class="recents-list"></div>
         </div>
       </div>
 
-      <!-- Primary Nav -->
-      <nav class="space-y-0.5 text-[13.5px]">
-        <button onclick="showView('composer')" id="nav-composer" class="nav-btn w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-slate-700 hover:bg-emerald-100/60 font-medium">
-          <span>+</span><span>New patient</span>
-        </button>
-        <div class="relative">
-          <input id="sidebar-search" type="text" placeholder="Search cases..." oninput="handleSearch(this.value)"
-            class="w-full pl-8 pr-2.5 py-1.5 text-[13px] bg-white border border-emerald-200/80 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-200" />
-          <span class="absolute left-2.5 top-1.5 text-slate-400 text-xs">&#8981;</span>
+      <!-- Theme Switcher Footer -->
+      <div class="sidebar-footer">
+        <span class="micro-label">theme</span>
+        <div class="theme-switch" role="group" aria-label="Color theme">
+          <button type="button" data-theme-choice="light" onclick="setTheme('light', event)" class="theme-btn">light</button>
+          <button type="button" data-theme-choice="dark" onclick="setTheme('dark', event)" class="theme-btn">dark</button>
+          <button type="button" data-theme-choice="system" onclick="setTheme('system', event)" class="theme-btn">sys</button>
         </div>
-        <button onclick="showView('library')" id="nav-library" class="hidden nav-btn w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-slate-700 hover:bg-emerald-100/60">
-          <span>Library</span>
-        </button>
-        <button onclick="showView('insights')" id="nav-insights" class="hidden nav-btn w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-slate-700 hover:bg-emerald-100/60">
-          <span>Insights</span>
-        </button>
-      </nav>
+      </div>
+    </aside>
 
-      <!-- Recents -->
-      <div>
-        <div class="px-2.5 pb-1.5 flex items-center justify-between">
-          <span class="text-[11px] font-semibold uppercase tracking-wider text-slate-400">Recents</span>
-          <button id="clear-all-sidebar-btn" type="button" onclick="confirmClearAll()"
-            class="hidden text-[11px] font-medium text-slate-400 hover:text-rose-600 transition"
-            title="Delete all chats and results">
-            Clear all
+    <!-- Main Workspace -->
+    <main class="main-workspace">
+      <!-- Desktop Sticky Header -->
+      <header class="workspace-header">
+        <div id="breadcrumb" class="breadcrumb-text">new patient visualization</div>
+        <div id="header-status" class="status-indicator">
+          <span class="status-dot" id="header-status-dot"></span>
+          <span id="header-status-label">ready</span>
+        </div>
+      </header>
+
+      <!-- Scrollable Content -->
+      <div id="main-scroll" class="workspace-scroll">
+
+        <!-- VIEW 1: COMPOSER -->
+        <section id="view-composer" class="container-narrow section-stack">
+          <div class="tight-stack reveal reveal-1" style="padding-top:1.25rem;">
+            <span class="micro-label">clinical face visualization microservice</span>
+            <h1 class="page-title">anatomica</h1>
+            <p class="subtitle">
+              Generate paired clinical 2D portraits and parametric 3D FLAME head models from structured patient presentation notes.
+            </p>
+          </div>
+
+          <!-- 01 — Prompt -->
+          <div class="composer-section reveal reveal-2">
+            <div class="section-head">
+              <h2 class="section-label">01 — prompt</h2>
+              <span class="micro-label">enter to run · shift+enter newline</span>
+            </div>
+
+            <div class="composer-box">
+              <textarea id="prompt-input" rows="3"
+                placeholder="Describe patient presentation (e.g., elderly male with jaundice, pale lips, severe left eyelid ptosis, monk_5)"
+                onkeydown="if(event.key==='Enter' && !event.shiftKey){event.preventDefault(); startNewRun();}"
+                class="composer-textarea" aria-label="Patient presentation prompt"></textarea>
+
+              <div class="composer-bar">
+                <div class="composer-controls">
+                  <!-- Mode Popover -->
+                  <div class="picker" id="mode-picker">
+                    <button type="button" onclick="togglePicker('mode-menu')" id="mode-trigger" class="picker-trigger">
+                      <span class="micro-label">mode</span>
+                      <span id="mode-trigger-label">both</span>
+                      <span aria-hidden="true" style="color:var(--gray-400);">▾</span>
+                    </button>
+                    <div id="mode-menu" class="picker-menu picker-menu--left hidden"></div>
+                  </div>
+
+                  <!-- Model Popover -->
+                  <div class="picker" id="model-picker">
+                    <button type="button" onclick="togglePicker('model-menu')" id="model-trigger" class="picker-trigger">
+                      <span class="micro-label">model</span>
+                      <span id="model-trigger-label">loading...</span>
+                      <span aria-hidden="true" style="color:var(--gray-400);">▾</span>
+                    </button>
+                    <div id="model-menu" class="picker-menu picker-menu--right hidden"></div>
+                  </div>
+                </div>
+
+                <button type="button" onclick="startNewRun()" id="submit-btn" class="btn-primary btn-primary--icon" aria-label="Generate visualization" title="Generate">
+                  ↑
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <!-- 02 — Recent Generations or Test Cases -->
+          <div class="reveal reveal-3">
+            <div class="section-head">
+              <h2 id="composer-cards-label" class="section-label">02 — test cases</h2>
+              <button id="composer-clear-btn" type="button" onclick="confirmClearAll()" class="btn-link hidden">
+                clear all
+              </button>
+            </div>
+            <div id="composer-cards"></div>
+          </div>
+        </section>
+
+        <!-- VIEW 2: RUN / COMPARE WORKSPACE -->
+        <section id="view-run" class="hidden container-wide section-stack">
+          <!-- Prompt + Extracted TraitSchema Strip -->
+          <div class="tight-stack reveal reveal-1">
+            <span class="micro-label">active case</span>
+            <h1 id="run-prompt-title" class="heading-sm" style="font-size:1.35rem;font-weight:600;line-height:1.3;"></h1>
+            <div id="schema-badges" style="display:flex;flex-wrap:wrap;gap:0.4rem;padding-top:0.25rem;"></div>
+          </div>
+
+          <!-- 01 — Side-by-Side Execution Columns -->
+          <div class="reveal reveal-2">
+            <div class="section-head">
+              <h2 class="section-label">01 — outputs</h2>
+              <span class="micro-label">arm 1 (diffusion 2d) vs arm 2 (parametric 3d)</span>
+            </div>
+            <div id="arms-grid" class="grid-2"></div>
+          </div>
+
+          <!-- 02 — Comparison Metrics Card -->
+          <article id="comparison-card" class="hidden reveal reveal-3">
+            <div class="section-head">
+              <h2 class="section-label">02 — evaluation</h2>
+              <span class="micro-label">vlm clinical audit</span>
+            </div>
+
+            <div class="card card--framed block-stack">
+              <div class="data-table-wrap">
+                <table class="data-table">
+                  <thead>
+                    <tr>
+                      <th>metric</th>
+                      <th id="th-arm1">image (arm 1)</th>
+                      <th id="th-arm2">3d model (arm 2)</th>
+                    </tr>
+                  </thead>
+                  <tbody id="metrics-tbody"></tbody>
+                </table>
+              </div>
+
+              <div id="comparison-summary-wrap" style="padding-top:0.75rem;border-top:1px solid var(--gray-200);">
+                <div class="micro-label" style="margin-bottom:0.4rem;">clinical notes</div>
+                <p id="comparison-summary-text" class="serif-prose" style="margin:0;"></p>
+              </div>
+
+              <div id="download-bar" style="display:flex;flex-wrap:wrap;gap:0.5rem;padding-top:0.75rem;border-top:1px solid var(--gray-200);"></div>
+            </div>
+          </article>
+        </section>
+
+        <!-- VIEW 3: LIBRARY -->
+        <section id="view-library" class="hidden container-wide section-stack">
+          <div class="reveal reveal-1" style="display:flex;flex-wrap:wrap;align-items:flex-end;justify-content:space-between;gap:1rem;">
+            <div class="tight-stack">
+              <span class="micro-label">archive</span>
+              <h1 class="page-title">library</h1>
+              <p class="subtitle">Recorded clinical visualizations, paired comparisons, and exported assets.</p>
+            </div>
+            <div style="display:flex;align-items:center;gap:0.5rem;">
+              <button id="library-clear-btn" type="button" onclick="confirmClearAll()" class="btn-secondary hidden">
+                clear all
+              </button>
+              <button type="button" onclick="showView('composer')" class="btn-primary">
+                + new patient
+              </button>
+            </div>
+          </div>
+
+          <div class="reveal reveal-2">
+            <div class="section-head">
+              <h2 class="section-label">01 — saved cases</h2>
+              <span id="library-count-label" class="micro-label">0 cases</span>
+            </div>
+            <div id="library-grid" class="grid-3"></div>
+          </div>
+        </section>
+
+        <!-- VIEW 4: STATS & TELEMETRY -->
+        <section id="view-insights" class="hidden container-wide section-stack">
+          <div class="reveal reveal-1" style="display:flex;flex-wrap:wrap;align-items:flex-end;justify-content:space-between;gap:1rem;">
+            <div class="tight-stack">
+              <span class="micro-label">benchmarking &amp; diagnostics</span>
+              <h1 class="page-title">telemetry</h1>
+              <p class="subtitle">Arm 1 (Diffusion 2D) vs Arm 2 (Parametric 3D) clinical fidelity, Monk skin tone accuracy, and latency.</p>
+            </div>
+            <div style="display:flex;align-items:center;flex-wrap:wrap;gap:0.5rem;">
+              <span id="insights-count-pill" class="pill pill--inverted">0 runs</span>
+              <a href="/api/export?format=csv" download class="btn-secondary">csv ↗</a>
+              <a href="/api/export?format=json" download class="btn-secondary">json ↗</a>
+            </div>
+          </div>
+
+          <!-- 01 — Headline KPI Grid (hairline divided) -->
+          <div class="reveal reveal-2">
+            <div class="section-head">
+              <h2 class="section-label">01 — overview</h2>
+              <span class="micro-label">aggregate metrics</span>
+            </div>
+            <div id="insights-kpi-grid" class="stat-grid"></div>
+          </div>
+
+          <!-- 02 — Charts -->
+          <div class="reveal reveal-3">
+            <div class="section-head">
+              <h2 class="section-label">02 — fidelity &amp; latency</h2>
+              <span class="micro-label">monochrome comparison</span>
+            </div>
+            <div class="grid-2">
+              <div class="card tight-stack">
+                <div>
+                  <h3 class="heading-sm">Clinical Fidelity &amp; Reliability (%)</h3>
+                  <p class="subtitle" style="font-size:12px;">Higher is better across sign recall, first-pass rate, Monk match (±1), and hallucination-free outputs.</p>
+                </div>
+                <canvas id="chart-accuracy" height="235"></canvas>
+              </div>
+              <div class="card tight-stack">
+                <div>
+                  <h3 class="heading-sm">Latency Breakdown (Seconds)</h3>
+                  <p class="subtitle" style="font-size:12px;">Lower is better. Separates pure rendering time from VLM verification &amp; retry overhead.</p>
+                </div>
+                <canvas id="chart-overview" height="235"></canvas>
+              </div>
+            </div>
+          </div>
+
+          <!-- 03 — Per-Sign & Category Breakdown -->
+          <div class="reveal reveal-4">
+            <div class="section-head">
+              <h2 class="section-label">03 — breakdown</h2>
+              <span class="micro-label">by sign &amp; category</span>
+            </div>
+            <div class="grid-2">
+              <div class="card tight-stack">
+                <div>
+                  <h3 class="heading-sm">Recall by Clinical Sign</h3>
+                  <p class="subtitle" style="font-size:12px;">Exact detection rate per requested symptom across logged runs.</p>
+                </div>
+                <div class="data-table-wrap">
+                  <table class="data-table">
+                    <thead>
+                      <tr>
+                        <th>clinical sign</th>
+                        <th>cases</th>
+                        <th>image</th>
+                        <th>3d</th>
+                      </tr>
+                    </thead>
+                    <tbody id="insights-sign-tbody"></tbody>
+                  </table>
+                </div>
+              </div>
+
+              <div class="card tight-stack">
+                <div>
+                  <h3 class="heading-sm">By Sign Category</h3>
+                  <p class="subtitle" style="font-size:12px;">Median latency and mean sign recall grouped by presentation type.</p>
+                </div>
+                <div class="data-table-wrap">
+                  <table class="data-table">
+                    <thead>
+                      <tr>
+                        <th>category</th>
+                        <th>runs</th>
+                        <th>a1 time</th>
+                        <th>a2 time</th>
+                        <th>a1 rec</th>
+                        <th>a2 rec</th>
+                      </tr>
+                    </thead>
+                    <tbody id="insights-category-tbody"></tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- 04 — Clinical Diagnostics & Failure Modes -->
+          <div class="reveal reveal-5">
+            <div class="section-head">
+              <h2 class="section-label">04 — diagnostics</h2>
+              <span id="insights-parser-pill" class="micro-label"></span>
+            </div>
+            <div class="card tight-stack">
+              <div>
+                <h3 class="heading-sm">Failure Modes, Missed Signs &amp; Pipeline Health</h3>
+                <p class="subtitle" style="font-size:12px;">Missed symptoms, hallucinated extra signs, skin tone drift, retry loops, and parser compliance.</p>
+              </div>
+              <div id="insights-failures" class="grid-2"></div>
+            </div>
+          </div>
+        </section>
+
+      </div>
+
+      <!-- Bottom Follow-up Bar (shown in Run View) -->
+      <div id="followup-bar" class="followup-bar hidden">
+        <div class="followup-inner">
+          <input id="followup-input" type="text"
+            placeholder='Refine presentation — e.g. "make left eyelid droop severe" or "change skin tone to monk_8"'
+            class="followup-input"
+            onkeydown="if(event.key==='Enter'){submitFollowup();}"
+            aria-label="Follow-up clinical instruction" />
+          <button type="button" onclick="submitFollowup()" id="followup-btn" class="btn-primary btn-primary--icon" aria-label="Submit refinement" title="Refine">
+            ↑
           </button>
         </div>
-        <div id="recents-list" class="space-y-0.5 text-[13px]"></div>
       </div>
-    </div>
-  </aside>
-
-  <!-- Main Workspace -->
-  <main class="flex-1 flex flex-col h-screen overflow-hidden bg-white">
-    <!-- Top thin status bar -->
-    <header class="h-11 border-b border-emerald-100/80 px-6 flex items-center justify-between gap-3 text-xs text-slate-500 shrink-0">
-      <div id="breadcrumb" class="font-medium text-slate-700 truncate">New Patient Visualization</div>
-    </header>
-
-    <!-- Scrollable Content Area -->
-    <div id="main-scroll" class="flex-1 overflow-y-auto px-6 py-6">
-
-      <!-- VIEW 1: COMPOSER -->
-      <section id="view-composer" class="max-w-3xl mx-auto pt-12 pb-12 space-y-6">
-        <div class="text-center space-y-2">
-          <h1 class="text-3xl sm:text-4xl font-semibold tracking-tight text-slate-900">
-            What patient are we visualizing?
-          </h1>
-          <p class="text-sm text-slate-500">
-            Generate a clinical 2D image and 3D head model from scenario notes.
-          </p>
-        </div>
-
-        <!-- Prompt Card + Minimal Controls -->
-        <div class="space-y-2.5">
-          <div class="rounded-2xl border border-black shadow-sm bg-white p-4 space-y-3 focus-within:ring-2 focus-within:ring-black/20">
-            <textarea id="prompt-input" rows="3"
-              placeholder="Describe patient presentation (e.g., elderly male with jaundice, pale lips, severe left eyelid ptosis, monk_5)"
-              onkeydown="if(event.key==='Enter' && !event.shiftKey){event.preventDefault(); startNewRun();}"
-              class="w-full resize-none text-[15px] text-slate-800 placeholder-slate-400 focus:outline-none"></textarea>
-
-            <div class="flex items-center justify-end">
-              <button onclick="startNewRun()" id="submit-btn"
-                class="w-8 h-8 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold flex items-center justify-center transition">
-                ↑
-              </button>
-            </div>
-          </div>
-
-          <!-- Minimal Popover Triggers Below Chat Input -->
-          <div class="flex items-center justify-between px-1 text-xs text-slate-600">
-            <!-- Mode Popover -->
-            <div class="relative" id="mode-picker">
-              <button type="button" onclick="togglePicker('mode-menu')" id="mode-trigger"
-                class="inline-flex items-center gap-1 px-2 py-1 rounded-md hover:bg-emerald-50 hover:text-emerald-800 font-medium transition">
-                <span id="mode-trigger-label">Both (Image &amp; 3D)</span>
-                <svg class="w-3.5 h-3.5 text-slate-400" viewBox="0 0 20 20" fill="currentColor"><path fill-rule="evenodd" d="M5.23 7.21a.75.75 0 011.06.02L10 11.168l3.71-3.938a.75.75 0 111.08 1.04l-4.25 4.5a.75.75 0 01-1.08 0l-4.25-4.5a.75.75 0 01.02-1.06z" clip-rule="evenodd"/></svg>
-              </button>
-              <div id="mode-menu" class="hidden absolute left-0 mt-1.5 w-52 rounded-xl border border-black bg-white shadow-lg p-1.5 z-30 space-y-0.5"></div>
-            </div>
-
-            <!-- Model Popover -->
-            <div class="relative" id="model-picker">
-              <button type="button" onclick="togglePicker('model-menu')" id="model-trigger"
-                class="inline-flex items-center gap-1 px-2 py-1 rounded-md hover:bg-emerald-50 hover:text-emerald-800 font-medium transition">
-                <span id="model-trigger-label">Loading...</span>
-                <svg class="w-3.5 h-3.5 text-slate-400" viewBox="0 0 20 20" fill="currentColor"><path fill-rule="evenodd" d="M5.23 7.21a.75.75 0 011.06.02L10 11.168l3.71-3.938a.75.75 0 111.08 1.04l-4.25 4.5a.75.75 0 01-1.08 0l-4.25-4.5a.75.75 0 01.02-1.06z" clip-rule="evenodd"/></svg>
-              </button>
-              <div id="model-menu" class="hidden absolute right-0 mt-1.5 w-64 max-h-64 overflow-y-auto rounded-xl border border-black bg-white shadow-lg p-1.5 z-30 space-y-0.5"></div>
-            </div>
-          </div>
-        </div>
-
-        <!-- Bottom Section: Recent Generations or Test Cases -->
-        <div class="space-y-2.5 pt-2">
-          <div class="flex items-center justify-between text-xs text-slate-500 px-1">
-            <span id="composer-cards-label" class="font-medium">Test cases</span>
-            <button id="composer-clear-btn" type="button" onclick="confirmClearAll()"
-              class="hidden text-xs font-medium text-slate-400 hover:text-rose-600 transition">
-              Clear all chats &amp; results
-            </button>
-          </div>
-          <div id="composer-cards"></div>
-        </div>
-      </section>
-
-      <!-- VIEW 2: RUN / COMPARE WORKSPACE -->
-      <section id="view-run" class="hidden max-w-5xl mx-auto space-y-6 pb-8">
-        <!-- User Prompt + Extracted TraitSchema Strip -->
-        <div class="space-y-2">
-          <div id="run-prompt-title" class="text-lg font-semibold text-slate-900"></div>
-          <div id="schema-badges" class="flex flex-wrap gap-1.5 text-xs"></div>
-        </div>
-
-        <!-- Side-by-Side Execution Columns -->
-        <div id="arms-grid" class="grid grid-cols-1 md:grid-cols-2 gap-6"></div>
-
-        <!-- Comparison Metrics Card -->
-        <div id="comparison-card" class="hidden rounded-2xl border border-black bg-white p-5 space-y-4 shadow-sm">
-          <div class="flex items-center justify-between">
-            <h3 class="text-sm font-semibold text-slate-900">Evaluation Summary</h3>
-          </div>
-          <div class="overflow-x-auto">
-            <table class="w-full text-sm text-left">
-              <thead class="text-xs text-slate-500 border-b border-black/20">
-                <tr>
-                  <th class="py-2 font-medium">Metric</th>
-                  <th id="th-arm1" class="py-2 font-medium">Image</th>
-                  <th id="th-arm2" class="py-2 font-medium">3D Model</th>
-                </tr>
-              </thead>
-              <tbody id="metrics-tbody" class="divide-y divide-slate-100 text-[13.5px]"></tbody>
-            </table>
-          </div>
-          <p id="comparison-summary-text" class="text-sm text-slate-700 leading-relaxed bg-emerald-50/50 rounded-xl p-3"></p>
-          <div id="download-bar" class="flex flex-wrap gap-2 pt-1"></div>
-        </div>
-      </section>
-
-      <!-- VIEW 3: LIBRARY -->
-      <section id="view-library" class="hidden max-w-5xl mx-auto space-y-5">
-        <div class="flex items-center justify-between">
-          <div>
-            <h2 class="text-xl font-semibold text-slate-900">Generated Patient Library</h2>
-            <p class="text-xs text-slate-500">All recorded experimental comparisons and individual renders.</p>
-          </div>
-          <div class="flex items-center gap-2">
-            <button id="library-clear-btn" type="button" onclick="confirmClearAll()"
-              class="hidden px-3 py-1.5 rounded-lg border border-rose-200 text-rose-600 hover:bg-rose-50 text-xs font-medium transition">
-              Clear all
-            </button>
-            <button onclick="showView('composer')" class="px-3 py-1.5 rounded-lg bg-slate-900 text-white text-xs font-medium">
-              + New Patient
-            </button>
-          </div>
-        </div>
-        <div id="library-grid" class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4"></div>
-      </section>
-
-      <!-- VIEW 4: INSIGHTS -->
-      <section id="view-insights" class="hidden max-w-5xl mx-auto space-y-6 pb-8">
-        <div class="flex items-center justify-between">
-          <div>
-            <h2 class="text-xl font-semibold text-slate-900">Anatomica Insights</h2>
-            <p class="text-xs text-slate-500">Aggregated thesis telemetry across saved comparison runs.</p>
-          </div>
-          <span id="insights-count-pill" class="px-3 py-1 rounded-full bg-slate-100 text-xs font-medium text-slate-700">0 runs</span>
-        </div>
-
-        <div class="grid grid-cols-1 lg:grid-cols-2 gap-5">
-          <div class="rounded-2xl border border-black p-4 space-y-3">
-            <h3 class="text-sm font-semibold text-slate-800">Median Latency, Tokens & Reliability</h3>
-            <canvas id="chart-overview" height="230"></canvas>
-          </div>
-          <div class="rounded-2xl border border-black p-4 space-y-3">
-            <h3 class="text-sm font-semibold text-slate-800">Trait Accuracy & Schema Compliance (%)</h3>
-            <canvas id="chart-accuracy" height="230"></canvas>
-          </div>
-        </div>
-
-        <div class="grid grid-cols-1 lg:grid-cols-2 gap-5">
-          <div class="rounded-2xl border border-black p-4 space-y-3">
-            <h3 class="text-sm font-semibold text-slate-800">By Sign Category</h3>
-            <table class="w-full text-xs text-left">
-              <thead class="text-slate-500 border-b border-slate-200">
-                <tr>
-                  <th class="py-2">Category</th>
-                  <th class="py-2">Runs</th>
-                  <th class="py-2">Arm 1 Time</th>
-                  <th class="py-2">Arm 2 Time</th>
-                  <th class="py-2">Arm 1 Acc</th>
-                  <th class="py-2">Arm 2 Acc</th>
-                </tr>
-              </thead>
-              <tbody id="insights-category-tbody" class="divide-y divide-slate-100"></tbody>
-            </table>
-          </div>
-          <div class="rounded-2xl border border-black p-4 space-y-3">
-            <h3 class="text-sm font-semibold text-slate-800">Why Runs Failed / Fallback Events</h3>
-            <div id="insights-failures" class="text-sm"></div>
-          </div>
-        </div>
-      </section>
-    </div>
-
-    <!-- Bottom Follow-up Chat Bar (shown in Run View) -->
-    <div id="followup-bar" class="hidden border-t border-slate-200 bg-white px-6 py-3 shrink-0">
-      <div class="max-w-4xl mx-auto flex items-center gap-2 rounded-2xl border border-black px-3.5 py-2 shadow-sm focus-within:ring-2 focus-within:ring-black/20">
-        <input id="followup-input" type="text"
-          placeholder='Ask for a clinical change, like "make left eyelid droop severe" or "change skin tone to monk_8"'
-          class="flex-1 text-sm focus:outline-none"
-          onkeydown="if(event.key==='Enter'){submitFollowup();}" />
-        <button onclick="submitFollowup()" id="followup-btn"
-          class="w-8 h-8 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold flex items-center justify-center text-sm transition">
-          ↑
-        </button>
-      </div>
-    </div>
-  </main>
+    </main>
+  </div>
 
   <!-- Image Lightbox Modal -->
-  <div id="img-modal" onclick="this.classList.add('hidden')" class="hidden fixed inset-0 bg-black/70 z-50 flex items-center justify-center p-6">
-    <img id="img-modal-src" src="" class="max-h-[88vh] max-w-[90vw] rounded-2xl shadow-2xl bg-white" />
+  <div id="img-modal" onclick="if(event.target===this) closeLightbox()" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-label="Image preview">
+    <img id="img-modal-src" src="" alt="Expanded clinical output" class="lightbox-img" onclick="closeLightbox()" />
   </div>
 
   <!-- Delete Confirmation Modal -->
-  <div id="delete-modal" onclick="if(event.target===this) closeDeleteModal()"
-    class="hidden fixed inset-0 bg-slate-900/40 backdrop-blur-[1px] z-50 flex items-center justify-center p-4">
-    <div class="w-full max-w-md rounded-2xl bg-white border border-black shadow-xl p-5 space-y-4">
-      <div class="space-y-1.5">
-        <h3 id="delete-modal-title" class="text-base font-semibold text-slate-900">Delete chat?</h3>
-        <p id="delete-modal-desc" class="text-xs text-slate-600 leading-relaxed"></p>
+  <div id="delete-modal" onclick="if(event.target===this) closeDeleteModal()" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="delete-modal-title">
+    <div class="modal-panel">
+      <div class="tight-stack" style="gap:0.4rem;">
+        <span class="micro-label">confirm action</span>
+        <h3 id="delete-modal-title" class="heading-sm" style="font-size:1.05rem;">Delete chat?</h3>
+        <p id="delete-modal-desc" class="subtitle" style="font-size:13px;"></p>
       </div>
-      <label id="delete-results-label" class="flex items-start gap-2.5 rounded-xl border border-slate-200 bg-slate-50/70 p-3 cursor-pointer select-none">
-        <input id="delete-results-checkbox" type="checkbox" checked
-          class="mt-0.5 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500" />
-        <span class="text-xs text-slate-700 leading-snug">
-          <span class="font-medium text-slate-900 block">Also delete generated result files</span>
-          <span class="text-slate-500">Removes PNG images, 3D GLB models, audit JSONs, and logs from disk.</span>
+
+      <label id="delete-results-label" class="modal-checkbox-row">
+        <input id="delete-results-checkbox" type="checkbox" checked />
+        <span style="font-size:12.5px;line-height:1.45;">
+          <span style="display:block;font-weight:500;color:var(--ink);">Also delete generated result files</span>
+          <span style="color:var(--gray-500);">Removes PNG images, 3D GLB models, audit JSONs, and logs from disk.</span>
         </span>
       </label>
-      <div id="delete-modal-error" class="hidden rounded-lg bg-rose-50 border border-rose-200 px-3 py-2 text-xs text-rose-700"></div>
-      <div class="flex items-center justify-end gap-2 pt-1">
-        <button type="button" onclick="closeDeleteModal()" id="delete-cancel-btn"
-          class="px-3.5 py-1.5 rounded-lg border border-slate-200 text-xs font-medium text-slate-700 hover:bg-slate-50 transition">
-          Cancel
-        </button>
-        <button type="button" onclick="executePendingDelete()" id="delete-confirm-btn"
-          class="px-3.5 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold transition">
-          Delete
-        </button>
+
+      <div id="delete-modal-error" class="modal-error hidden"></div>
+
+      <div style="display:flex;align-items:center;justify-content:flex-end;gap:0.5rem;">
+        <button type="button" onclick="closeDeleteModal()" id="delete-cancel-btn" class="btn-secondary">cancel</button>
+        <button type="button" onclick="executePendingDelete()" id="delete-confirm-btn" class="btn-primary">delete</button>
       </div>
     </div>
   </div>
@@ -306,6 +459,20 @@
     import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 
     window._threeReady = { THREE, OrbitControls, GLTFLoader };
+    window._activeScenes = [];
+
+    function getSceneBgHex() {
+      return document.documentElement.classList.contains('dark') ? 0x18181b : 0xfafafa;
+    }
+
+    window.updateThreeTheme = function() {
+      const hex = getSceneBgHex();
+      window._activeScenes = window._activeScenes.filter(entry => {
+        if (!document.body.contains(entry.domElement)) return false;
+        entry.scene.background = new THREE.Color(hex);
+        return true;
+      });
+    };
 
     window.mount3DViewer = function(containerId, glbUrl, fallbackPngUrl) {
       const container = document.getElementById(containerId);
@@ -316,7 +483,7 @@
       const height = 290;
 
       const scene = new THREE.Scene();
-      scene.background = new THREE.Color(0xf4f6fa);
+      scene.background = new THREE.Color(getSceneBgHex());
 
       const camera = new THREE.PerspectiveCamera(36, width / height, 0.1, 50);
       camera.position.set(0, -0.04, 3.25);
@@ -328,6 +495,8 @@
       renderer.toneMapping = THREE.NoToneMapping;
       renderer.domElement.className = 'viewer-canvas';
       container.appendChild(renderer.domElement);
+
+      window._activeScenes.push({ scene, domElement: renderer.domElement });
 
       const controls = new OrbitControls(camera, renderer.domElement);
       controls.enableDamping = true;
@@ -354,7 +523,6 @@
                 obj.geometry.computeVertexNormals();
                 const colorAttr = obj.geometry.attributes?.color;
                 if (colorAttr) {
-                  // trimesh exports vertex_colors as sRGB bytes; decode to linear for PBR shading
                   const linColors = new Float32Array(colorAttr.count * colorAttr.itemSize);
                   const tmpColor = new THREE.Color();
                   for (let i = 0; i < colorAttr.count; i++) {
@@ -386,7 +554,7 @@
         undefined,
         () => {
           if (fallbackPngUrl) {
-            container.innerHTML = `<img src="${fallbackPngUrl}" class="w-full h-[290px] object-contain rounded-xl bg-[#f4f6fa]" />`;
+            container.innerHTML = `<img src="${fallbackPngUrl}" class="output-img" />`;
           }
         }
       );
@@ -434,9 +602,9 @@
     ];
 
     const MODES = [
-      { id: "compare", label: "Both image and 3D" },
-      { id: "arm1", label: "Image" },
-      { id: "arm2", label: "3D model" }
+      { id: "compare", label: "Both image & 3D" },
+      { id: "arm1", label: "Image only" },
+      { id: "arm2", label: "3D model only" }
     ];
 
     let appConfig = null;
@@ -449,22 +617,108 @@
     let selectedModel = "";
     let chartOverview = null;
     let chartAccuracy = null;
+    let lastInsightsData = null;
 
-    function trashIconSvg(cls = 'w-3.5 h-3.5') {
-      return `<svg class="${cls}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/></svg>`;
+    /* ------------------------------------------------------------------
+       Theme Management (light / dark / system + View Transitions reveal)
+       ------------------------------------------------------------------ */
+    function getStoredTheme() {
+      try {
+        return localStorage.getItem('anatomica-theme') || 'system';
+      } catch {
+        return 'system';
+      }
+    }
+
+    function applyThemeClass(choice) {
+      const prefersDark = window.matchMedia('(prefers-color-scheme: dark)').matches;
+      const shouldDark = choice === 'dark' || (choice === 'system' && prefersDark);
+      document.documentElement.classList.toggle('dark', shouldDark);
+      document.querySelectorAll('[data-theme-choice]').forEach(btn => {
+        btn.classList.toggle('is-active', btn.dataset.themeChoice === choice);
+      });
+      if (window.updateThreeTheme) window.updateThreeTheme();
+      if (lastInsightsData && !document.getElementById('view-insights').classList.contains('hidden')) {
+        renderInsightsCharts(lastInsightsData);
+      }
+    }
+
+    function setTheme(choice, evt) {
+      try { localStorage.setItem('anatomica-theme', choice); } catch {}
+
+      const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      if (!document.startViewTransition || reduceMotion || !evt) {
+        applyThemeClass(choice);
+        return;
+      }
+
+      const x = evt.clientX ?? window.innerWidth / 2;
+      const y = evt.clientY ?? window.innerHeight / 2;
+      const endRadius = Math.hypot(
+        Math.max(x, window.innerWidth - x),
+        Math.max(y, window.innerHeight - y)
+      );
+
+      const transition = document.startViewTransition(() => {
+        applyThemeClass(choice);
+      });
+
+      transition.ready.then(() => {
+        document.documentElement.animate(
+          {
+            clipPath: [
+              `circle(0px at ${x}px ${y}px)`,
+              `circle(${endRadius}px at ${x}px ${y}px)`
+            ]
+          },
+          {
+            duration: 540,
+            easing: 'cubic-bezier(0.16, 1, 0.3, 1)',
+            pseudoElement: '::view-transition-new(root)'
+          }
+        );
+      }).catch(() => {});
+    }
+
+    window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => {
+      if (getStoredTheme() === 'system') applyThemeClass('system');
+    });
+
+    function toggleMobileMenu(open) {
+      const el = document.getElementById('mobile-overlay');
+      if (!el) return;
+      el.classList.toggle('hidden', !open);
+      document.body.style.overflow = open ? 'hidden' : '';
+    }
+
+    function setHeaderStatus(label, pulsing = false) {
+      const textEl = document.getElementById('header-status-label');
+      const dotEl = document.getElementById('header-status-dot');
+      if (textEl) textEl.textContent = label;
+      if (dotEl) dotEl.classList.toggle('status-dot--pulse', pulsing);
+    }
+
+    function trashIconSvg() {
+      return `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18"/><path d="M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/></svg>`;
     }
 
     async function init() {
-      const cfgRes = await fetch('/api/config');
-      appConfig = await cfgRes.json();
+      applyThemeClass(getStoredTheme());
 
-      const models = appConfig.models || [];
-      const defaultId = appConfig.default_model || (appConfig.llm_provider === 'gemini' ? appConfig.gemini_model : appConfig.opencode_model);
-      const preferred = models.find(m => m.id === defaultId) || models[0];
-      selectedModel = preferred ? preferred.id : (defaultId || '');
+      try {
+        const cfgRes = await fetch('/api/config');
+        appConfig = await cfgRes.json();
 
-      renderModeMenu();
-      renderModelMenu();
+        const models = appConfig.models || [];
+        const defaultId = appConfig.default_model || (appConfig.llm_provider === 'gemini' ? appConfig.gemini_model : appConfig.opencode_model);
+        const preferred = models.find(m => m.id === defaultId) || models[0];
+        selectedModel = preferred ? preferred.id : (defaultId || '');
+
+        renderModeMenu();
+        renderModelMenu();
+      } catch (e) {
+        renderModeMenu();
+      }
 
       await refreshRuns();
       renderComposerCards();
@@ -488,14 +742,13 @@
 
     function renderModeMenu() {
       const active = MODES.find(m => m.id === selectedMode) || MODES[0];
-      document.getElementById('mode-trigger-label').textContent = active.label;
+      document.getElementById('mode-trigger-label').textContent = active.label.toLowerCase();
       document.getElementById('mode-menu').innerHTML = MODES.map(m => {
         const isSel = m.id === selectedMode;
         return `
-          <button type="button" onclick="selectMode('${m.id}')"
-            class="w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-left text-xs ${isSel ? 'bg-emerald-50 text-emerald-900 font-semibold' : 'text-slate-700 hover:bg-slate-50'}">
+          <button type="button" onclick="selectMode('${m.id}')" class="picker-option ${isSel ? 'is-selected' : ''}">
             <span>${escapeHtml(m.label)}</span>
-            ${isSel ? '<span class="text-emerald-600">✓</span>' : ''}
+            ${isSel ? '<span>✓</span>' : ''}
           </button>
         `;
       }).join('');
@@ -510,16 +763,15 @@
     function renderModelMenu() {
       const models = appConfig?.models || [];
       const active = models.find(m => m.id === selectedModel);
-      document.getElementById('model-trigger-label').textContent = active ? active.label : (selectedModel || 'Default');
+      document.getElementById('model-trigger-label').textContent = (active ? active.label : (selectedModel || 'default')).toLowerCase();
       document.getElementById('model-menu').innerHTML = models.map(m => {
         const isSel = m.id === selectedModel;
         return `
-          <button type="button" onclick="selectModel('${escapeHtml(m.id)}')"
-            class="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg text-left text-xs ${isSel ? 'bg-emerald-50 text-emerald-900 font-semibold' : 'text-slate-700 hover:bg-slate-50'}">
-            <span class="truncate">${escapeHtml(m.label)}</span>
-            <span class="flex items-center gap-1.5 shrink-0">
-              ${m.vision ? '<span class="text-[10px] text-emerald-700">Vision</span>' : ''}
-              ${isSel ? '<span class="text-emerald-600">✓</span>' : ''}
+          <button type="button" onclick="selectModel('${escapeHtml(m.id)}')" class="picker-option ${isSel ? 'is-selected' : ''}">
+            <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(m.label)}</span>
+            <span style="display:inline-flex;align-items:center;gap:0.35rem;flex-shrink:0;">
+              ${m.vision ? '<span class="micro-label">vlm</span>' : ''}
+              ${isSel ? '<span>✓</span>' : ''}
             </span>
           </button>
         `;
@@ -540,21 +792,20 @@
       const sidebarClearBtn = document.getElementById('clear-all-sidebar-btn');
       if (sidebarClearBtn) {
         sidebarClearBtn.classList.toggle('hidden', !hasAnyData || isStreaming);
-        sidebarClearBtn.textContent = leftoverOnly ? 'Clear results' : 'Clear all';
+        sidebarClearBtn.textContent = leftoverOnly ? 'clear results' : 'clear';
       }
 
       const composerClearBtn = document.getElementById('composer-clear-btn');
       if (composerClearBtn) {
         composerClearBtn.classList.toggle('hidden', !hasAnyData || isStreaming);
-        composerClearBtn.textContent = leftoverOnly ? 'Clear leftover results' : 'Clear all chats & results';
+        composerClearBtn.textContent = leftoverOnly ? 'clear results' : 'clear all';
       }
 
       const libraryClearBtn = document.getElementById('library-clear-btn');
       if (libraryClearBtn) {
         libraryClearBtn.classList.toggle('hidden', !hasAnyData || isStreaming);
-        libraryClearBtn.textContent = leftoverOnly ? 'Clear results' : 'Clear all';
+        libraryClearBtn.textContent = leftoverOnly ? 'clear results' : 'clear all';
       }
-
     }
 
     async function refreshRuns(query = '') {
@@ -576,75 +827,79 @@
       refreshRuns(val);
     }
 
-    function renderRecents() {
-      const el = document.getElementById('recents-list');
+    function buildRecentsHtml(closeMobile = false) {
       if (!allRuns.length) {
-        el.innerHTML = `<div class="px-2.5 py-2 text-xs text-slate-400">No runs yet</div>`;
-        return;
+        return `<div class="recents-empty">no runs yet</div>`;
       }
-      el.innerHTML = allRuns.slice(0, 12).map(r => {
-        const active = r.run_id === currentRunId ? 'bg-emerald-100/80 font-medium text-emerald-950' : 'text-slate-600 hover:bg-emerald-100/50';
+      return allRuns.slice(0, 12).map(r => {
+        const active = r.run_id === currentRunId ? 'is-active' : '';
         const safeId = escapeHtml(r.run_id);
+        const extra = closeMobile ? '; toggleMobileMenu(false);' : '';
         return `
-          <div class="group flex items-center gap-1 rounded-lg ${active}">
-            <button type="button" data-run-id="${safeId}" onclick="openRun(this.dataset.runId)" class="flex-1 min-w-0 text-left px-2.5 py-1.5 truncate">
+          <div class="recent-row ${active}">
+            <button type="button" data-run-id="${safeId}" onclick="openRun(this.dataset.runId)${extra}" class="recent-btn" title="${escapeHtml(r.title)}">
               ${escapeHtml(r.title)}
             </button>
             <button type="button" data-run-id="${safeId}" onclick="event.stopPropagation(); confirmDeleteRun(this.dataset.runId)"
-              title="Delete chat and results" aria-label="Delete chat"
-              class="shrink-0 mr-1 p-1 rounded text-slate-400 hover:text-rose-600 hover:bg-rose-50 opacity-0 group-hover:opacity-100 focus:opacity-100 transition">
-              ${trashIconSvg('w-3.5 h-3.5')}
+              title="Delete chat and results" aria-label="Delete chat" class="recent-del">
+              ${trashIconSvg()}
             </button>
           </div>
         `;
       }).join('');
     }
 
+    function renderRecents() {
+      const desktopEl = document.getElementById('recents-list');
+      const mobileEl = document.getElementById('mobile-recents-list');
+      if (desktopEl) desktopEl.innerHTML = buildRecentsHtml(false);
+      if (mobileEl) mobileEl.innerHTML = buildRecentsHtml(true);
+    }
+
     function renderComposerCards() {
       const container = document.getElementById('composer-cards');
       const presetStrip = PRESETS.map((p, idx) => `
-        <button type="button" onclick="prefillPreset(${idx})"
-          class="text-xs font-medium px-2.5 py-1 rounded-full bg-emerald-50/80 border border-emerald-200 text-emerald-900 hover:bg-emerald-100 transition">
+        <button type="button" onclick="prefillPreset(${idx})" class="pill">
           ${escapeHtml(p.title)}
         </button>
       `).join('');
 
       if (allRuns.length > 0) {
-        document.getElementById('composer-cards-label').textContent = 'Recent generations';
-        container.className = 'space-y-3';
+        document.getElementById('composer-cards-label').textContent = '02 — recent cases';
         const cards = allRuns.slice(0, 3).map(r => {
           const thumb = r.arms?.arm1?.image_url || r.arms?.arm2?.image_url || '';
           const safeId = escapeHtml(r.run_id);
           return `
-            <div class="group relative rounded-xl border border-black bg-white overflow-hidden shadow-sm hover:shadow-md transition">
-              <button type="button" data-run-id="${safeId}" onclick="openRun(this.dataset.runId)" class="w-full text-left block">
-                <div class="h-28 bg-slate-50 flex items-center justify-center overflow-hidden">
-                  ${thumb ? `<img src="${thumb}" class="w-full h-full object-cover" />` : `<span class="text-xs text-slate-400">Preview</span>`}
+            <article class="card card--md card--flush card--interactive">
+              <button type="button" data-run-id="${safeId}" onclick="openRun(this.dataset.runId)" style="width:100%;text-align:left;display:block;">
+                <div class="card-img-wrap" style="height:7.5rem;border-bottom:1px solid var(--gray-200);">
+                  ${thumb ? `<img src="${thumb}" alt="${escapeHtml(r.title)}" />` : `<span class="micro-label">preview</span>`}
                 </div>
-                <div class="p-2.5">
-                  <div class="text-xs font-semibold text-slate-800 truncate">${escapeHtml(r.title)}</div>
-                  <div class="text-[11px] text-slate-500 mt-0.5">${escapeHtml(r.category || r.mode)}</div>
+                <div style="padding:0.85rem;">
+                  <div style="font-size:13px;font-weight:500;color:var(--ink);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${escapeHtml(r.title)}</div>
+                  <div class="micro-label" style="margin-top:0.25rem;">${escapeHtml(r.category || r.mode)}</div>
                 </div>
               </button>
               <button type="button" data-run-id="${safeId}" onclick="event.stopPropagation(); confirmDeleteRun(this.dataset.runId)"
-                title="Delete chat and results" aria-label="Delete chat"
-                class="absolute top-2 right-2 p-1.5 rounded-lg bg-white/90 border border-slate-200 text-slate-500 hover:text-rose-600 hover:border-rose-200 opacity-0 group-hover:opacity-100 focus:opacity-100 shadow-sm transition">
-                ${trashIconSvg('w-3.5 h-3.5')}
+                title="Delete chat and results" aria-label="Delete chat" class="card-delete-btn">
+                ${trashIconSvg()}
               </button>
-            </div>
+            </article>
           `;
         }).join('');
+
         container.innerHTML = `
-          <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">${cards}</div>
-          <div class="flex flex-wrap items-center gap-2 pt-1">
-            <span class="text-[11px] text-slate-400 font-medium">Presets:</span>
-            ${presetStrip}
+          <div class="block-stack">
+            <div class="grid-3">${cards}</div>
+            <div style="display:flex;flex-wrap:wrap;align-items:center;gap:0.45rem;padding-top:0.25rem;">
+              <span class="micro-label">presets</span>
+              ${presetStrip}
+            </div>
           </div>
         `;
       } else {
-        document.getElementById('composer-cards-label').textContent = 'Test cases';
-        container.className = 'flex flex-wrap items-center gap-2 px-1';
-        container.innerHTML = presetStrip;
+        document.getElementById('composer-cards-label').textContent = '02 — test cases';
+        container.innerHTML = `<div style="display:flex;flex-wrap:wrap;align-items:center;gap:0.45rem;">${presetStrip}</div>`;
       }
       updateActionVisibility();
     }
@@ -659,20 +914,25 @@
       ['composer', 'run', 'library', 'insights'].forEach(v => {
         document.getElementById(`view-${v}`).classList.toggle('hidden', v !== name);
       });
+      document.querySelectorAll('[data-nav]').forEach(btn => {
+        btn.classList.toggle('is-active', btn.dataset.nav === name);
+      });
       document.getElementById('followup-bar').classList.toggle('hidden', name !== 'run');
+
       if (name === 'composer') {
         currentRunId = null;
-        document.getElementById('breadcrumb').textContent = 'New Patient Visualization';
+        document.getElementById('breadcrumb').textContent = 'new patient visualization';
         renderRecents();
         renderComposerCards();
       } else if (name === 'library') {
-        document.getElementById('breadcrumb').textContent = 'Library';
+        document.getElementById('breadcrumb').textContent = 'library';
         renderLibrary();
       } else if (name === 'insights') {
-        document.getElementById('breadcrumb').textContent = 'Insights';
+        document.getElementById('breadcrumb').textContent = 'telemetry & stats';
         loadInsights();
       }
       updateActionVisibility();
+      window.scrollTo({ top: 0, behavior: 'instant' });
     }
 
     async function startNewRun() {
@@ -704,16 +964,13 @@
       currentRunId = null;
       submitBtn.disabled = true;
       followupBtn.disabled = true;
-      submitBtn.classList.add('opacity-50');
-      followupBtn.classList.add('opacity-50');
+      setHeaderStatus('running', true);
 
       showView('run');
       document.getElementById('comparison-card').classList.add('hidden');
       document.getElementById('schema-badges').innerHTML = '';
       document.getElementById('run-prompt-title').textContent = body.prompt || body.instruction;
-      document.getElementById('breadcrumb').textContent = (body.prompt || body.instruction).slice(0, 60);
-
-      activeStreamState = { arms: {} };
+      document.getElementById('breadcrumb').textContent = (body.prompt || body.instruction).slice(0, 60).toLowerCase();
 
       try {
         const resp = await fetch(url, {
@@ -744,7 +1001,7 @@
         }
       } catch (err) {
         document.getElementById('arms-grid').innerHTML = `
-          <div class="col-span-full rounded-2xl border border-rose-200 bg-rose-50 p-4 text-sm text-rose-700">
+          <div class="notice-strip" style="grid-column:1 / -1;border-color:var(--ink);color:var(--ink);">
             Run failed: ${escapeHtml(err.message)}
           </div>
         `;
@@ -752,8 +1009,7 @@
         isStreaming = false;
         submitBtn.disabled = false;
         followupBtn.disabled = false;
-        submitBtn.classList.remove('opacity-50');
-        followupBtn.classList.remove('opacity-50');
+        setHeaderStatus('ready', false);
         updateActionVisibility();
       }
     }
@@ -774,25 +1030,28 @@
 
     function setupArmColumns(selectedArms) {
       const grid = document.getElementById('arms-grid');
-      grid.className = selectedArms.length === 1
-        ? 'grid grid-cols-1 max-w-xl mx-auto gap-6'
-        : 'grid grid-cols-1 md:grid-cols-2 gap-6';
+      grid.className = selectedArms.length === 1 ? 'grid-single' : 'grid-2';
 
       grid.innerHTML = selectedArms.map(arm => {
-        const title = arm === 'arm1' ? 'Image' : '3D Model';
+        const title = arm === 'arm1' ? 'Image (Arm 1)' : '3D Model (Arm 2)';
+        const tag = arm === 'arm1' ? 'diffusion 2d' : 'parametric 3d';
         return `
-          <div class="rounded-2xl border border-black bg-white p-4 space-y-3 shadow-sm">
-            <div class="flex items-center justify-between">
-              <div class="text-sm font-semibold text-slate-800">${title}</div>
-              <button onclick="toggleSteps('${arm}')" id="arm-status-${arm}" class="text-xs text-slate-500 hover:text-emerald-700 flex items-center gap-1.5">
-                <span class="spinner"></span><span>Running...</span>
+          <article class="card tight-stack">
+            <div class="arm-card-head">
+              <div>
+                <div class="heading-sm">${title}</div>
+                <div class="micro-label">${tag}</div>
+              </div>
+              <button type="button" onclick="toggleSteps('${arm}')" id="arm-status-${arm}" class="btn-link">
+                <span class="status-dot status-dot--pulse"></span>
+                <span>running</span>
               </button>
             </div>
-            <div id="steps-${arm}" class="space-y-2 text-xs"></div>
-            <div id="output-${arm}" class="rounded-xl bg-slate-50 border border-slate-100 min-h-[290px] flex items-center justify-center text-xs text-slate-400">
-              Waiting for render...
+            <div id="steps-${arm}" class="steps-list"></div>
+            <div id="output-${arm}" class="output-stage">
+              <span class="micro-label">waiting for render</span>
             </div>
-          </div>
+          </article>
         `;
       }).join('');
     }
@@ -809,22 +1068,22 @@
       if (!row) {
         row = document.createElement('div');
         row.id = `step-${arm}-${stepId}`;
-        row.className = 'flex items-start justify-between gap-2 py-0.5';
+        row.className = 'step-row';
         container.appendChild(row);
       }
       const icon = step.status === 'done'
-        ? '<span class="text-emerald-600 font-bold">✓</span>'
-        : '<span class="spinner mt-0.5"></span>';
+        ? '<span class="mono" style="color:var(--ink);font-size:12px;">✓</span>'
+        : '<span class="spinner" style="margin-top:3px;"></span>';
       const rightMeta = step.status === 'done'
-        ? `<span class="text-slate-400 whitespace-nowrap">${formatMs(step.duration_ms)}${step.tokens ? `, ${step.tokens} tok` : ''}</span>`
+        ? `<span class="step-meta">${formatMs(step.duration_ms)}${step.tokens ? ` · ${step.tokens} tok` : ''}</span>`
         : '';
 
       row.innerHTML = `
-        <div class="flex items-start gap-2">
+        <div class="step-left">
           ${icon}
           <div>
-            <div class="font-medium text-slate-800">${escapeHtml(step.label || stepId)}</div>
-            <div class="text-slate-500">${escapeHtml(step.detail || '')}</div>
+            <div class="step-label">${escapeHtml(step.label || stepId)}</div>
+            <div class="step-detail">${escapeHtml(step.detail || '')}</div>
           </div>
         </div>
         ${rightMeta}
@@ -834,7 +1093,7 @@
     function renderArmOutput(arm, data) {
       const statusBtn = document.getElementById(`arm-status-${arm}`);
       if (statusBtn) {
-        statusBtn.innerHTML = `<span>Made in ${data.metrics.time_s}s ▾</span>`;
+        statusBtn.innerHTML = `<span>${data.metrics.time_s}s ▾</span>`;
       }
 
       const box = document.getElementById(`output-${arm}`);
@@ -842,28 +1101,26 @@
 
       if (arm === 'arm1') {
         box.innerHTML = `
-          <div class="w-full space-y-2 p-2">
-            <img src="${data.image_url}?t=${Date.now()}" onclick="openModal('${data.image_url}')"
-              class="w-full h-[290px] object-contain rounded-xl cursor-zoom-in bg-slate-100" />
-            ${data.is_mock ? '<div class="text-[11px] text-slate-600 bg-emerald-50 px-2 py-1 rounded">Offline placeholder shown. Configure Cloudflare Workers AI in .env for live image generation.</div>' : ''}
+          <div style="width:100%;display:flex;flex-direction:column;gap:0.5rem;">
+            <img src="${data.image_url}?t=${Date.now()}" onclick="openModal('${data.image_url}')" alt="Generated 2D clinical image" class="output-img" />
+            ${data.is_mock ? '<div class="notice-strip">Offline placeholder shown. Configure image provider credentials in .env for live generation.</div>' : ''}
           </div>
         `;
       } else {
         const viewerId = `viewer-3d-${Date.now()}`;
         const hasGlb = Boolean(data.glb_url);
         box.innerHTML = `
-          <div class="w-full space-y-2 p-2">
-            <div class="flex items-center justify-between text-[11px] text-slate-500 px-1">
-              <span>${hasGlb ? 'Drag to rotate, scroll to zoom' : 'Frontal Render'}</span>
-              <div class="flex gap-1">
-                ${hasGlb ? `<button onclick="document.getElementById('${viewerId}')?._resetView?.('front')" class="px-2 py-0.5 rounded bg-white border border-slate-200 hover:bg-emerald-50">Front</button>` : ''}
-                ${hasGlb ? `<button onclick="document.getElementById('${viewerId}')?._resetView?.('angle')" class="px-2 py-0.5 rounded bg-white border border-slate-200 hover:bg-emerald-50">Angle</button>` : ''}
-                ${hasGlb ? `<button onclick="toggleArm2Mode('${viewerId}', '${data.image_url}')" id="toggle-${viewerId}" class="px-2 py-0.5 rounded bg-emerald-700 text-white">PNG</button>` : ''}
+          <div style="width:100%;display:flex;flex-direction:column;gap:0.35rem;">
+            <div class="viewer-toolbar">
+              <span class="micro-label">${hasGlb ? 'drag to orbit · scroll zoom' : 'frontal render'}</span>
+              <div class="viewer-controls">
+                ${hasGlb ? `<button type="button" onclick="document.getElementById('${viewerId}')?._resetView?.('front')" class="viewer-btn">front</button>` : ''}
+                ${hasGlb ? `<button type="button" onclick="document.getElementById('${viewerId}')?._resetView?.('angle')" class="viewer-btn">angle</button>` : ''}
+                ${hasGlb ? `<button type="button" onclick="toggleArm2Mode('${viewerId}')" id="toggle-${viewerId}" class="viewer-btn viewer-btn--inverted">png</button>` : ''}
               </div>
             </div>
-            <div id="${viewerId}" class="w-full h-[290px] rounded-xl overflow-hidden bg-[#f4f6fa]"></div>
-            <img id="png-${viewerId}" src="${data.image_url}?t=${Date.now()}" onclick="openModal('${data.image_url}')"
-              class="hidden w-full h-[290px] object-contain rounded-xl cursor-zoom-in bg-[#f4f6fa]" />
+            <div id="${viewerId}" style="width:100%;height:290px;border-radius:var(--radius-thumb);overflow:hidden;"></div>
+            <img id="png-${viewerId}" src="${data.image_url}?t=${Date.now()}" onclick="openModal('${data.image_url}')" alt="3D frontal render" class="output-img hidden" />
           </div>
         `;
         if (hasGlb && window.mount3DViewer) {
@@ -882,21 +1139,21 @@
       const showingPng = !vpng.classList.contains('hidden');
       vpng.classList.toggle('hidden', showingPng);
       v3d.classList.toggle('hidden', !showingPng);
-      btn.textContent = showingPng ? 'PNG' : '3D';
+      btn.textContent = showingPng ? 'png' : '3d';
     };
 
     function renderCompletedRun(run) {
       currentRunId = run.run_id;
       document.getElementById('run-prompt-title').textContent = run.prompt;
-      document.getElementById('breadcrumb').textContent = run.title;
+      document.getElementById('breadcrumb').textContent = (run.title || '').toLowerCase();
 
       const s = run.schema || {};
       const badges = [
-        `<span class="px-2 py-0.5 rounded-full bg-slate-100 text-slate-700">${escapeHtml(s.age)}, ${escapeHtml(s.sex)}, ${escapeHtml(s.skin_tone)}</span>`,
-        `<span class="px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-800 border border-emerald-200">${escapeHtml(run.category)}</span>`,
+        `<span class="pill pill--inverted">${escapeHtml(run.category)}</span>`,
+        `<span class="pill">${escapeHtml(s.age)} · ${escapeHtml(s.sex)} · ${escapeHtml(s.skin_tone)}</span>`,
         ...(s.signs || []).map(sign => {
           const lat = sign.laterality ? ` [${sign.laterality}]` : '';
-          return `<span class="px-2 py-0.5 rounded-full bg-emerald-50/70 text-emerald-900 border border-emerald-100">${escapeHtml(sign.sign)} (${escapeHtml(sign.severity)})${escapeHtml(lat)}</span>`;
+          return `<span class="pill">${escapeHtml(sign.sign)} (${escapeHtml(sign.severity)})${escapeHtml(lat)}</span>`;
         })
       ];
       document.getElementById('schema-badges').innerHTML = badges.join('');
@@ -910,38 +1167,88 @@
       document.getElementById('th-arm1').classList.toggle('hidden', !m1);
       document.getElementById('th-arm2').classList.toggle('hidden', !m2);
 
+      const parseMonkNum = (val) => {
+        const m = String(val || '').toLowerCase().match(/monk_?(10|[1-9])/);
+        return m ? Number(m[1]) : null;
+      };
+      const expectedMonk = parseMonkNum(s.skin_tone);
+
+      const renderDurationStr = (armObj) => {
+        if (!armObj?.metrics) return null;
+        const renderStep = (armObj.steps || []).find(st => st.id === 'render');
+        const renderS = renderStep && renderStep.duration_ms != null ? (renderStep.duration_ms / 1000).toFixed(1) : null;
+        return renderS !== null
+          ? `<span class="mono">${armObj.metrics.time_s}s</span> <span class="micro-label">(render ${renderS}s)</span>`
+          : `<span class="mono">${armObj.metrics.time_s}s</span>`;
+      };
+
+      const skinToneCell = (armObj) => {
+        if (!armObj) return null;
+        const evalTone = armObj.verification?.skin_tone_evaluated;
+        const evalNum = parseMonkNum(evalTone);
+        if (!evalTone || expectedMonk === null || evalNum === null) {
+          return `<span class="cell-muted">${escapeHtml(evalTone || 'n/a')}</span>`;
+        }
+        const drift = Math.abs(expectedMonk - evalNum);
+        if (drift === 0) return statusTag(`${evalTone} · exact`, true);
+        if (drift === 1) return statusTag(`${evalTone} · ±1 tier`, true);
+        return `<span class="mono" style="color:var(--gray-500);text-decoration:underline;text-decoration-style:dotted;">${escapeHtml(evalTone)} (Δ${drift} tiers)</span>`;
+      };
+
+      const accuracyCell = (armObj) => {
+        if (!armObj?.metrics) return null;
+        const m = armObj.metrics;
+        const v = armObj.verification || {};
+        const missing = (v.missing_signs || []).map(x => x.replace(/_/g, ' '));
+        const extra = (v.extra_signs || []).map(x => x.replace(/_/g, ' '));
+        let sub = '';
+        if (missing.length) sub += `<div class="micro-label" style="margin-top:0.25rem;color:var(--gray-500);">missed: ${escapeHtml(missing.join(', '))}</div>`;
+        if (extra.length) sub += `<div class="micro-label" style="margin-top:0.2rem;color:var(--gray-400);">extra: ${escapeHtml(extra.join(', '))}</div>`;
+        return `${statusTag(m.recall_label, m.accuracy_passed)}${sub}`;
+      };
+
+      const plausibilityCell = (armObj) => {
+        if (!armObj) return null;
+        const p = armObj.verification?.plausibility_score_1_to_5;
+        if (p == null) return '<span class="cell-muted">—</span>';
+        return `<span class="mono" style="font-weight:${p >= 4 ? '600' : '400'};color:${p >= 4 ? 'var(--ink)' : 'var(--gray-500)'};">${p} / 5</span>`;
+      };
+
       const rows = [
-        ['Time', m1 ? `${m1.time_s}s` : null, m2 ? `${m2.time_s}s` : null],
-        ['Tokens', m1 ? `${m1.tokens.toLocaleString()}` : null, m2 ? `${m2.tokens.toLocaleString()}` : null],
+        ['Clinical Symptom Accuracy', accuracyCell(a1), accuracyCell(a2)],
+        ['Clinical Plausibility (VLM)', plausibilityCell(a1), plausibilityCell(a2)],
+        ['Skin Tone Fidelity', skinToneCell(a1), skinToneCell(a2)],
+        ['End-to-End Time', renderDurationStr(a1), renderDurationStr(a2)],
         [
-          'Schema, first try',
-          m1 ? statusTag(m1.schema_first_try ? 'Valid' : 'Repaired', m1.schema_first_try) : null,
-          m2 ? statusTag(m2.schema_first_try ? 'Valid' : 'Repaired', m2.schema_first_try) : null,
+          'Correction Loops',
+          m1 ? `<span class="mono">${m1.fixes_before_render} ${m1.fixes_before_render === 1 ? 'retry' : 'retries'}</span>` : null,
+          m2 ? `<span class="mono">${m2.fixes_before_render} ${m2.fixes_before_render === 1 ? 'nudge' : 'nudges'}</span>` : null,
         ],
-        [
-          'Accuracy check',
-          m1 ? statusTag(m1.recall_label, m1.accuracy_passed) : null,
-          m2 ? statusTag(m2.recall_label, m2.accuracy_passed) : null,
-        ],
-        ['Fixes before render', m1 ? `${m1.fixes_before_render}` : null, m2 ? `${m2.fixes_before_render} (Deterministic)` : null],
+        ['Tokens Used', m1 ? `<span class="mono">${m1.tokens.toLocaleString()}</span>` : null, m2 ? `<span class="mono">${m2.tokens.toLocaleString()}</span>` : null],
       ];
 
       document.getElementById('metrics-tbody').innerHTML = rows.map(([label, v1, v2]) => `
         <tr>
-          <td class="py-2 text-slate-600">${label}</td>
-          ${m1 ? `<td class="py-2 font-medium text-slate-900">${v1}</td>` : ''}
-          ${m2 ? `<td class="py-2 font-medium text-slate-900">${v2}</td>` : ''}
+          <td class="cell-label">${label}</td>
+          ${m1 ? `<td>${v1}</td>` : ''}
+          ${m2 ? `<td>${v2}</td>` : ''}
         </tr>
       `).join('');
 
-      document.getElementById('comparison-summary-text').textContent = run.summary_text || '';
+      const noteParts = [];
+      if (run.summary_text) noteParts.push(run.summary_text);
+      if (a1?.verification?.notes) noteParts.push(`Image VLM: ${a1.verification.notes}`);
+      if (a2?.verification?.notes) noteParts.push(`3D VLM: ${a2.verification.notes}`);
+      const notesText = noteParts.join(' — ');
+      document.getElementById('comparison-summary-text').textContent = notesText;
+      document.getElementById('comparison-summary-wrap').classList.toggle('hidden', !notesText);
 
       const dl = [];
-      if (a1?.image_url) dl.push(`<a href="${a1.image_url}" download class="px-3 py-1.5 rounded-lg border border-emerald-200 hover:bg-emerald-50 text-xs font-medium">↓ Image (PNG)</a>`);
-      if (a2?.glb_url) dl.push(`<a href="${a2.glb_url}" download class="px-3 py-1.5 rounded-lg border border-emerald-200 hover:bg-emerald-50 text-xs font-medium">↓ 3D Model (GLB)</a>`);
-      if (a2?.image_url) dl.push(`<a href="${a2.image_url}" download class="px-3 py-1.5 rounded-lg border border-emerald-200 hover:bg-emerald-50 text-xs font-medium">↓ Frontal Render (PNG)</a>`);
-      if (a1?.json_url) dl.push(`<a href="${a1.json_url}" target="_blank" class="px-3 py-1.5 rounded-lg border border-emerald-200 hover:bg-emerald-50 text-xs font-medium">Image Audit JSON</a>`);
-      if (a2?.json_url) dl.push(`<a href="${a2.json_url}" target="_blank" class="px-3 py-1.5 rounded-lg border border-emerald-200 hover:bg-emerald-50 text-xs font-medium">3D Audit JSON</a>`);
+      if (a1?.image_url) dl.push(`<a href="${a1.image_url}" download class="btn-secondary">image png ↓</a>`);
+      if (a2?.glb_url) dl.push(`<a href="${a2.glb_url}" download class="btn-secondary">3d model glb ↓</a>`);
+      if (a2?.image_url) dl.push(`<a href="${a2.image_url}" download class="btn-secondary">frontal png ↓</a>`);
+      if (a1?.json_url) dl.push(`<a href="${a1.json_url}" target="_blank" rel="noopener" class="btn-secondary">image audit json ↗</a>`);
+      if (a2?.json_url) dl.push(`<a href="${a2.json_url}" target="_blank" rel="noopener" class="btn-secondary">3d audit json ↗</a>`);
       document.getElementById('download-bar').innerHTML = dl.join('');
     }
 
@@ -964,8 +1271,11 @@
 
     function renderLibrary() {
       const grid = document.getElementById('library-grid');
+      const countLabel = document.getElementById('library-count-label');
+      if (countLabel) countLabel.textContent = `${allRuns.length} ${allRuns.length === 1 ? 'case' : 'cases'}`;
+
       if (!allRuns.length) {
-        grid.innerHTML = `<div class="col-span-full text-center py-12 text-sm text-slate-400">No runs saved yet. Create one from New patient.</div>`;
+        grid.innerHTML = `<div class="micro-label" style="grid-column:1 / -1;text-align:center;padding:3rem 0;">no runs saved yet — create one from new patient</div>`;
         return;
       }
       grid.innerHTML = allRuns.map(r => {
@@ -973,99 +1283,265 @@
         const img2 = r.arms?.arm2?.image_url;
         const safeId = escapeHtml(r.run_id);
         return `
-          <div class="group relative rounded-2xl border border-black bg-white overflow-hidden shadow-sm hover:shadow-md transition">
-            <button type="button" data-run-id="${safeId}" onclick="openRun(this.dataset.runId)" class="w-full text-left block">
-              <div class="grid grid-cols-2 gap-0.5 bg-slate-100 h-36">
-                <div class="bg-slate-50 flex items-center justify-center overflow-hidden">
-                  ${img1 ? `<img src="${img1}" class="w-full h-full object-cover" />` : `<span class="text-[11px] text-slate-400">No Arm 1</span>`}
+          <article class="card card--flush card--interactive">
+            <button type="button" data-run-id="${safeId}" onclick="openRun(this.dataset.runId)" style="width:100%;text-align:left;display:block;">
+              <div class="split-thumb">
+                <div class="card-img-wrap">
+                  ${img1 ? `<img src="${img1}" alt="Arm 1 output" />` : `<span class="micro-label">no 2d</span>`}
                 </div>
-                <div class="bg-[#f4f6fa] flex items-center justify-center overflow-hidden">
-                  ${img2 ? `<img src="${img2}" class="w-full h-full object-cover" />` : `<span class="text-[11px] text-slate-400">No Arm 2</span>`}
+                <div class="card-img-wrap">
+                  ${img2 ? `<img src="${img2}" alt="Arm 2 output" />` : `<span class="micro-label">no 3d</span>`}
                 </div>
               </div>
-              <div class="p-3 space-y-1">
-                <div class="text-sm font-semibold text-slate-900 truncate">${escapeHtml(r.title)}</div>
-                <div class="flex items-center justify-between text-[11px] text-slate-500">
-                  <span>${escapeHtml(r.category || '')}</span>
-                  <span>${r.arms?.arm1?.metrics?.time_s ?? '-'}s vs ${r.arms?.arm2?.metrics?.time_s ?? '-'}s</span>
+              <div style="padding:1rem;display:flex;flex-direction:column;gap:0.4rem;">
+                <div style="font-size:14px;font-weight:500;color:var(--ink);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${escapeHtml(r.title)}</div>
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:0.5rem;">
+                  <span class="micro-label">${escapeHtml(r.category || '')}</span>
+                  <span class="micro-label micro-label--muted">${r.arms?.arm1?.metrics?.time_s ?? '—'}s · ${r.arms?.arm2?.metrics?.time_s ?? '—'}s</span>
                 </div>
               </div>
             </button>
             <button type="button" data-run-id="${safeId}" onclick="event.stopPropagation(); confirmDeleteRun(this.dataset.runId)"
-              title="Delete chat and results" aria-label="Delete chat"
-              class="absolute top-2.5 right-2.5 p-1.5 rounded-lg bg-white/90 border border-slate-200 text-slate-500 hover:text-rose-600 hover:border-rose-200 opacity-0 group-hover:opacity-100 focus:opacity-100 shadow-sm transition">
-              ${trashIconSvg('w-3.5 h-3.5')}
+              title="Delete chat and results" aria-label="Delete chat" class="card-delete-btn">
+              ${trashIconSvg()}
             </button>
-          </div>
+          </article>
         `;
       }).join('');
+    }
+
+    function renderInsightsCharts(data) {
+      const a1 = data.arm1 || {};
+      const a2 = data.arm2 || {};
+      const isDark = document.documentElement.classList.contains('dark');
+      const ink = isDark ? '#f4f4f5' : '#0a0a0a';
+      const secondary = isDark ? '#52525b' : '#b8b8b8';
+      const gridColor = isDark ? '#2a2a30' : '#e9e9e9';
+      const tickColor = isDark ? '#8a8a92' : '#737373';
+      const monoFont = { family: '"Geist Mono", ui-monospace, monospace', size: 10 };
+
+      if (chartAccuracy) chartAccuracy.destroy();
+      const noHalluc1 = a1.runs ? Number((100 - (a1.hallucination_rate_pct || 0)).toFixed(1)) : 0;
+      const noHalluc2 = a2.runs ? Number((100 - (a2.hallucination_rate_pct || 0)).toFixed(1)) : 0;
+      chartAccuracy = new Chart(document.getElementById('chart-accuracy'), {
+        type: 'bar',
+        data: {
+          labels: ['Sign Recall', 'Full Pass', 'First-Pass', 'Monk Match', 'No Extra Signs'],
+          datasets: [
+            {
+              label: 'Arm 1 · 2D',
+              data: [a1.avg_recall_pct || 0, a1.accuracy_passed_pct || 0, a1.first_pass_pct || 0, a1.monk_match_pct ?? 0, noHalluc1],
+              backgroundColor: ink,
+              borderRadius: 3,
+            },
+            {
+              label: 'Arm 2 · 3D',
+              data: [a2.avg_recall_pct || 0, a2.accuracy_passed_pct || 0, a2.first_pass_pct || 0, a2.monk_match_pct ?? 0, noHalluc2],
+              backgroundColor: secondary,
+              borderRadius: 3,
+            }
+          ]
+        },
+        options: {
+          indexAxis: 'y',
+          responsive: true,
+          scales: {
+            x: { min: 0, max: 100, grid: { color: gridColor }, ticks: { color: tickColor, font: monoFont } },
+            y: { grid: { display: false }, ticks: { color: tickColor, font: monoFont } }
+          },
+          plugins: { legend: { position: 'bottom', labels: { color: tickColor, font: monoFont, boxWidth: 10, boxHeight: 10 } } }
+        }
+      });
+
+      const render1 = a1.median_render_s ?? 0;
+      const render2 = a2.median_render_s ?? 0;
+      const overhead1 = Math.max(0, Number(((a1.median_time_s || 0) - render1).toFixed(2)));
+      const overhead2 = Math.max(0, Number(((a2.median_time_s || 0) - render2).toFixed(2)));
+      if (chartOverview) chartOverview.destroy();
+      chartOverview = new Chart(document.getElementById('chart-overview'), {
+        type: 'bar',
+        data: {
+          labels: ['End-to-End (s)', 'Pure Render (s)', 'Verify Overhead (s)'],
+          datasets: [
+            { label: 'Arm 1 · 2D', data: [a1.median_time_s || 0, render1, overhead1], backgroundColor: ink, borderRadius: 3 },
+            { label: 'Arm 2 · 3D', data: [a2.median_time_s || 0, render2, overhead2], backgroundColor: secondary, borderRadius: 3 }
+          ]
+        },
+        options: {
+          indexAxis: 'y',
+          responsive: true,
+          scales: {
+            x: { grid: { color: gridColor }, ticks: { color: tickColor, font: monoFont } },
+            y: { grid: { display: false }, ticks: { color: tickColor, font: monoFont } }
+          },
+          plugins: { legend: { position: 'bottom', labels: { color: tickColor, font: monoFont, boxWidth: 10, boxHeight: 10 } } }
+        }
+      });
     }
 
     async function loadInsights() {
       const res = await fetch('/api/insights');
       const data = await res.json();
-      document.getElementById('insights-count-pill').textContent = `${data.total_runs} runs logged`;
+      lastInsightsData = data;
+      const paired = data.paired_runs || 0;
+      document.getElementById('insights-count-pill').textContent =
+        `${data.total_runs} ${data.total_runs === 1 ? 'run' : 'runs'}${paired ? ` · ${paired} paired` : ''}`;
 
       const a1 = data.arm1 || {};
       const a2 = data.arm2 || {};
+      const h2h = data.head_to_head || {};
+      const parser = data.parser || {};
 
-      if (chartOverview) chartOverview.destroy();
-      chartOverview = new Chart(document.getElementById('chart-overview'), {
-        type: 'bar',
-        data: {
-          labels: ['Median Time (s)', 'Avg Fixes / Loops', 'Tokens (x100)'],
-          datasets: [
-            { label: 'Arm 1 (Diffusion)', data: [a1.median_time_s || 0, a1.avg_fixes || 0, ((a1.median_tokens || 0) / 100).toFixed(1)], backgroundColor: '#2563eb' },
-            { label: 'Arm 2 (Parametric 3D)', data: [a2.median_time_s || 0, a2.avg_fixes || 0, ((a2.median_tokens || 0) / 100).toFixed(1)], backgroundColor: '#f97316' }
-          ]
-        },
-        options: { indexAxis: 'y', responsive: true, plugins: { legend: { position: 'bottom' } } }
-      });
+      const fmtPct = (v) => (v !== null && v !== undefined ? `${v}%` : '—');
+      const fmtNum = (v, suffix = '') => (v !== null && v !== undefined ? `${v}${suffix}` : '—');
 
-      if (chartAccuracy) chartAccuracy.destroy();
-      chartAccuracy = new Chart(document.getElementById('chart-accuracy'), {
-        type: 'bar',
-        data: {
-          labels: ['Valid First Try (%)', 'Accuracy Passed (%)', 'Avg Trait Recall (%)'],
-          datasets: [
-            { label: 'Arm 1 (Diffusion)', data: [a1.valid_first_try_pct || 0, a1.accuracy_passed_pct || 0, a1.avg_recall_pct || 0], backgroundColor: '#2563eb' },
-            { label: 'Arm 2 (Parametric 3D)', data: [a2.valid_first_try_pct || 0, a2.accuracy_passed_pct || 0, a2.avg_recall_pct || 0], backgroundColor: '#f97316' }
-          ]
-        },
-        options: { indexAxis: 'y', responsive: true, scales: { x: { max: 100 } }, plugins: { legend: { position: 'bottom' } } }
-      });
+      const speedupLabel = h2h.arm2_speedup_x
+        ? (h2h.arm2_speedup_x >= 1 ? `3d is ${h2h.arm2_speedup_x}× faster` : `2d is ${(1 / h2h.arm2_speedup_x).toFixed(1)}× faster`)
+        : 'run paired cases for speedup';
+      const h2hLabel = paired
+        ? `3d ${h2h.arm2_wins_recall || 0} · 2d ${h2h.arm1_wins_recall || 0} · tie ${h2h.ties_recall || 0}`
+        : 'no paired runs yet';
+
+      document.getElementById('insights-kpi-grid').innerHTML = `
+        <div class="stat-cell">
+          <div class="micro-label">mean sign recall</div>
+          <div class="stat-pair">
+            <div class="stat-arm">
+              <span class="micro-label">2d</span>
+              <span class="pixel-stat">${a1.runs ? fmtPct(a1.avg_recall_pct) : '—'}</span>
+            </div>
+            <div class="stat-arm" style="text-align:right;">
+              <span class="micro-label">3d</span>
+              <span class="pixel-stat">${a2.runs ? fmtPct(a2.avg_recall_pct) : '—'}</span>
+            </div>
+          </div>
+          <div class="stat-note">${escapeHtml(h2hLabel)}</div>
+        </div>
+
+        <div class="stat-cell">
+          <div class="micro-label">first-pass accuracy</div>
+          <div class="stat-pair">
+            <div class="stat-arm">
+              <span class="micro-label">2d</span>
+              <span class="pixel-stat">${a1.runs ? fmtPct(a1.first_pass_pct) : '—'}</span>
+            </div>
+            <div class="stat-arm" style="text-align:right;">
+              <span class="micro-label">3d</span>
+              <span class="pixel-stat">${a2.runs ? fmtPct(a2.first_pass_pct) : '—'}</span>
+            </div>
+          </div>
+          <div class="stat-note">avg retries: 2d ${fmtNum(a1.avg_fixes)} · 3d ${fmtNum(a2.avg_fixes)}</div>
+        </div>
+
+        <div class="stat-cell">
+          <div class="micro-label">monk tone match</div>
+          <div class="stat-pair">
+            <div class="stat-arm">
+              <span class="micro-label">2d</span>
+              <span class="pixel-stat">${fmtPct(a1.monk_match_pct)}</span>
+            </div>
+            <div class="stat-arm" style="text-align:right;">
+              <span class="micro-label">3d</span>
+              <span class="pixel-stat">${fmtPct(a2.monk_match_pct)}</span>
+            </div>
+          </div>
+          <div class="stat-note">plausibility: 2d ${fmtNum(a1.avg_plausibility)} · 3d ${fmtNum(a2.avg_plausibility)}</div>
+        </div>
+
+        <div class="stat-cell">
+          <div class="micro-label">median latency</div>
+          <div class="stat-pair">
+            <div class="stat-arm">
+              <span class="micro-label">2d</span>
+              <span class="pixel-stat">${a1.runs ? `${a1.median_time_s}s` : '—'}</span>
+            </div>
+            <div class="stat-arm" style="text-align:right;">
+              <span class="micro-label">3d</span>
+              <span class="pixel-stat">${a2.runs ? `${a2.median_time_s}s` : '—'}</span>
+            </div>
+          </div>
+          <div class="stat-note">${escapeHtml(speedupLabel)} · ${(a1.median_tokens || 0).toLocaleString()} vs ${(a2.median_tokens || 0).toLocaleString()} tok</div>
+        </div>
+      `;
+
+      renderInsightsCharts(data);
+
+      const signBody = document.getElementById('insights-sign-tbody');
+      signBody.innerHTML = (data.by_sign || []).length
+        ? data.by_sign.map(s => {
+            const c1 = s.arm1_total ? `${s.arm1_recall_pct}% (${s.arm1_hits}/${s.arm1_total})` : '—';
+            const c2 = s.arm2_total ? `${s.arm2_recall_pct}% (${s.arm2_hits}/${s.arm2_total})` : '—';
+            return `
+              <tr>
+                <td style="font-weight:500;">${escapeHtml(s.sign.replace(/_/g, ' '))}</td>
+                <td class="cell-muted">${s.appearances}</td>
+                <td class="mono" style="font-size:12px;">${c1}</td>
+                <td class="mono" style="font-size:12px;">${c2}</td>
+              </tr>
+            `;
+          }).join('')
+        : `<tr><td colspan="4" class="cell-muted" style="text-align:center;padding:1.5rem 0;">no clinical signs logged yet</td></tr>`;
 
       const catBody = document.getElementById('insights-category-tbody');
       catBody.innerHTML = (data.by_category || []).length
         ? data.by_category.map(c => `
             <tr>
-              <td class="py-2 font-medium text-slate-800">${escapeHtml(c.category)}</td>
-              <td class="py-2">${c.runs}</td>
-              <td class="py-2">${c.arm1_median_s ?? '-'}s</td>
-              <td class="py-2">${c.arm2_median_s ?? '-'}s</td>
-              <td class="py-2">${c.arm1_acc_pct !== null ? c.arm1_acc_pct + '%' : '-'}</td>
-              <td class="py-2">${c.arm2_acc_pct !== null ? c.arm2_acc_pct + '%' : '-'}</td>
+              <td style="font-weight:500;">${escapeHtml(c.category)}</td>
+              <td class="cell-muted">${c.runs}</td>
+              <td class="mono" style="font-size:12px;">${c.arm1_median_s !== null ? c.arm1_median_s + 's' : '—'}</td>
+              <td class="mono" style="font-size:12px;">${c.arm2_median_s !== null ? c.arm2_median_s + 's' : '—'}</td>
+              <td class="mono" style="font-size:12px;">${c.arm1_recall_pct !== null ? c.arm1_recall_pct + '%' : '—'}</td>
+              <td class="mono" style="font-size:12px;">${c.arm2_recall_pct !== null ? c.arm2_recall_pct + '%' : '—'}</td>
             </tr>
           `).join('')
-        : `<tr><td colspan="6" class="py-4 text-center text-slate-400">Run a comparison to populate categories</td></tr>`;
+        : `<tr><td colspan="6" class="cell-muted" style="text-align:center;padding:1.5rem 0;">run a comparison to populate categories</td></tr>`;
 
-      const failDiv = document.getElementById('insights-failures');
-      const f1 = Object.entries(a1.failures || {});
-      const f2 = Object.entries(a2.failures || {});
-      if (!f1.length && !f2.length) {
-        failDiv.innerHTML = `<div class="rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-700 px-3 py-2 text-xs font-medium">✓ No failed runs logged</div>`;
-      } else {
-        failDiv.innerHTML = [
-          ...f1.map(([k, v]) => `<div class="text-xs text-rose-700">Arm 1 failed at <b>${escapeHtml(k)}</b>: ${v}</div>`),
-          ...f2.map(([k, v]) => `<div class="text-xs text-rose-700">Arm 2 failed at <b>${escapeHtml(k)}</b>: ${v}</div>`),
-        ].join('');
-      }
+      const parserPill = document.getElementById('insights-parser-pill');
+      parserPill.textContent = parser.runs
+        ? `parser first-try json: ${parser.valid_first_try_pct}% (${parser.median_ms}ms · ${parser.median_tokens} tok)`
+        : '';
+
+      const renderArmDiag = (title, armStats) => {
+        const items = [];
+        const hardFails = Object.entries(armStats.failures || {});
+        if (hardFails.length) {
+          items.push(`<div class="diag-item">Hard failures: <strong>${hardFails.map(([k, v]) => `${escapeHtml(k)} (${v})`).join(', ')}</strong></div>`);
+        }
+        if (armStats.fallback_count) {
+          items.push(`<div class="diag-item">Fallback / mock renders: <strong>${armStats.fallback_count}</strong></div>`);
+        }
+        if (armStats.skin_tone_mismatches) {
+          items.push(`<div class="diag-item">Monk skin drift (≥2 tiers): <strong>${armStats.skin_tone_mismatches}</strong> runs (avg Δ${armStats.avg_monk_drift})</div>`);
+        }
+        if ((armStats.top_missed_signs || []).length) {
+          items.push(`<div class="diag-item">Most missed: <strong>${armStats.top_missed_signs.map(x => `${escapeHtml(x.sign.replace(/_/g, ' '))} (${x.count})`).join(', ')}</strong></div>`);
+        }
+        if ((armStats.top_extra_signs || []).length) {
+          items.push(`<div class="diag-item">Extra signs: <strong>${armStats.top_extra_signs.map(x => `${escapeHtml(x.sign.replace(/_/g, ' '))} (${x.count})`).join(', ')}</strong></div>`);
+        }
+        if (!items.length) {
+          items.push(`<div class="diag-item" style="color:var(--ink);">✓ No missed signs, skin drift, or errors logged.</div>`);
+        }
+        return `
+          <div class="diag-box">
+            <div style="display:flex;align-items:center;justify-content:space-between;">
+              <span class="heading-sm" style="font-size:13px;">${title}</span>
+              <span class="micro-label">${armStats.runs || 0} runs</span>
+            </div>
+            ${items.join('')}
+          </div>
+        `;
+      };
+
+      document.getElementById('insights-failures').innerHTML =
+        renderArmDiag('Arm 1 — Diffusion Image', a1) +
+        renderArmDiag('Arm 2 — Parametric 3D', a2);
     }
 
     function statusTag(text, ok) {
       return ok
-        ? `<span class="text-emerald-700 font-semibold">${escapeHtml(text)}</span>`
-        : `<span class="text-slate-600 font-semibold">${escapeHtml(text)}</span>`;
+        ? `<span class="pill pill--inverted">${escapeHtml(text)}</span>`
+        : `<span class="pill">${escapeHtml(text)}</span>`;
     }
 
     function formatMs(ms) {
@@ -1078,6 +1554,10 @@
       document.getElementById('img-modal').classList.remove('hidden');
     }
 
+    function closeLightbox() {
+      document.getElementById('img-modal')?.classList.add('hidden');
+    }
+
     function openDeleteModal({ mode, runId = null, title, desc, confirmText, lockResultsCheckbox = false }) {
       pendingDelete = { mode, runId };
       document.getElementById('delete-modal-title').textContent = title;
@@ -1086,7 +1566,7 @@
       const label = document.getElementById('delete-results-label');
       checkbox.checked = true;
       checkbox.disabled = lockResultsCheckbox;
-      label.classList.toggle('opacity-60', lockResultsCheckbox);
+      label.style.opacity = lockResultsCheckbox ? '0.6' : '1';
 
       const errEl = document.getElementById('delete-modal-error');
       errEl.textContent = '';
@@ -1096,7 +1576,7 @@
       const cancelBtn = document.getElementById('delete-cancel-btn');
       confirmBtn.disabled = false;
       cancelBtn.disabled = false;
-      confirmBtn.textContent = confirmText;
+      confirmBtn.textContent = confirmText.toLowerCase();
 
       document.getElementById('delete-modal').classList.remove('hidden');
     }
@@ -1113,9 +1593,9 @@
       openDeleteModal({
         mode: 'single',
         runId,
-        title: 'Delete chat?',
-        desc: `Remove "${label}" from your history. You can also remove its generated result files.`,
-        confirmText: 'Delete',
+        title: 'Delete case?',
+        desc: `Remove "${label}" from history. You can also remove its generated result files.`,
+        confirmText: 'delete',
       });
     }
 
@@ -1127,9 +1607,9 @@
         mode: 'all',
         title: leftoverOnly ? 'Clear leftover results?' : 'Start fresh?',
         desc: leftoverOnly
-          ? 'This will remove all remaining generated result files in results/ so you can start fresh.'
-          : 'This will permanently delete all saved chats so you can start fresh.',
-        confirmText: leftoverOnly ? 'Clear results' : 'Clear all',
+          ? 'This will remove all remaining generated result files in results/.'
+          : 'This will permanently delete all saved cases so you can start fresh.',
+        confirmText: leftoverOnly ? 'clear results' : 'clear all',
         lockResultsCheckbox: leftoverOnly,
       });
     }
@@ -1144,7 +1624,7 @@
 
       confirmBtn.disabled = true;
       cancelBtn.disabled = true;
-      confirmBtn.textContent = 'Deleting...';
+      confirmBtn.textContent = 'deleting...';
       errEl.classList.add('hidden');
 
       try {
@@ -1186,14 +1666,17 @@
         errEl.classList.remove('hidden');
         confirmBtn.disabled = false;
         cancelBtn.disabled = false;
-        confirmBtn.textContent = mode === 'all' ? 'Clear all' : 'Delete';
+        confirmBtn.textContent = mode === 'all' ? 'clear all' : 'delete';
       }
     }
 
     document.addEventListener('keydown', (e) => {
       if (e.key === 'Escape') {
         closeDeleteModal();
-        document.getElementById('img-modal')?.classList.add('hidden');
+        closeLightbox();
+        toggleMobileMenu(false);
+        document.getElementById('mode-menu')?.classList.add('hidden');
+        document.getElementById('model-menu')?.classList.add('hidden');
       }
     });
 
@@ -1212,10 +1695,13 @@
     window.handleSearch = handleSearch;
     window.toggleSteps = toggleSteps;
     window.openModal = openModal;
+    window.closeLightbox = closeLightbox;
     window.confirmDeleteRun = confirmDeleteRun;
     window.confirmClearAll = confirmClearAll;
     window.closeDeleteModal = closeDeleteModal;
     window.executePendingDelete = executePendingDelete;
+    window.setTheme = setTheme;
+    window.toggleMobileMenu = toggleMobileMenu;
 
     init();
   </script>

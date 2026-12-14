@@ -31,8 +31,10 @@ settings.runs_dir.mkdir(parents=True, exist_ok=True)
 settings.logs_dir.mkdir(parents=True, exist_ok=True)
 
 DEFAULT_IMAGE_MODELS = [
+    {"id": "gemini-3.1-flash-lite-image", "label": "Nano Banana 2 Lite (Google AI Studio)", "provider": "gemini"},
+    {"id": "gemini-3.1-flash-image-preview", "label": "Nano Banana 2 (Google AI Studio)", "provider": "gemini"},
+    {"id": "gemini-nano-banana-3", "label": "Nano Banana 3 (Google AI Studio)", "provider": "gemini"},
     {"id": "gemini-2.5-flash-image", "label": "Gemini 2.5 Flash Image (Google AI Studio)", "provider": "gemini"},
-    {"id": "gemini-3.1-flash-image-preview", "label": "Gemini 3.1 Flash Image (Google AI Studio)", "provider": "gemini"},
     {"id": "gemini-nano-banana-2.1", "label": "Nano Banana 2.1 (OpenCode)", "provider": "opencode"},
     {"id": "grok-imagine-image-2.0", "label": "Grok Imagine 2.0 (OpenCode)", "provider": "opencode"},
     {"id": "black-forest-labs/flux-3-image-klein", "label": "FLUX 3 Image Klein (NVIDIA NIM)", "provider": "nvidia"},
@@ -69,6 +71,14 @@ class RefineRequest(BaseModel):
 def index():
     html_path = WEB_DIR / "index.html"
     return HTMLResponse(html_path.read_text(encoding="utf-8"))
+
+
+@app.get("/styles.css")
+def styles():
+    css_path = WEB_DIR / "styles.css"
+    if not css_path.exists():
+        raise HTTPException(status_code=404, detail="Stylesheet not found")
+    return FileResponse(css_path, media_type="text/css")
 
 
 @app.get("/api/config")

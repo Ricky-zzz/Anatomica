@@ -206,6 +206,22 @@ class DiffusionRenderer(BaseRenderer):
                 error=str(exc),
             )
 
+    @staticmethod
+    def _normalize_gemini_image_size(size_str: Optional[str]) -> Optional[str]:
+        """Map friendly resolution labels (e.g. '0.5K', '512px', '1K') to Gemini ImageConfig.image_size values."""
+        cleaned = (size_str or "").strip().upper()
+        if not cleaned:
+            return None
+        if cleaned in ("0.5K", "512", "512PX"):
+            return "512"
+        if cleaned in ("1K", "1024", "1024PX"):
+            return "1K"
+        if cleaned in ("2K", "2048", "2048PX"):
+            return "2K"
+        if cleaned in ("4K", "4096", "4096PX"):
+            return "4K"
+        return cleaned
+
     def _call_gemini(
         self,
         prompt: str,
@@ -233,11 +249,30 @@ class DiffusionRenderer(BaseRenderer):
         if source_image_path is not None and source_image_path.exists():
             contents.append(types.Part.from_bytes(data=source_image_path.read_bytes(), mime_type="image/png"))
 
-        response = client.models.generate_content(
-            model=model_id,
-            contents=contents,
-            config=types.GenerateContentConfig(response_modalities=["TEXT", "IMAGE"]),
-        )
+        img_size = self._normalize_gemini_image_size(settings.gemini_image_size)
+        config_kwargs: Dict[str, object] = {"response_modalities": ["TEXT", "IMAGE"]}
+        if img_size:
+            config_kwargs["image_config"] = types.ImageConfig(image_size=img_size)
+
+        try:
+            response = client.models.generate_content(
+                model=model_id,
+                contents=contents,
+                config=types.GenerateContentConfig(**config_kwargs),
+            )
+        except Exception as exc:
+            err_lower = str(exc).lower()
+            if img_size and any(tok in err_lower for tok in ("image_size", "imagesize", "image_config", "imageconfig", "512")):
+                logger.warning(
+                    f"Gemini model {model_id} rejected image_size={img_size!r} ({exc}); retrying with model default size."
+                )
+                response = client.models.generate_content(
+                    model=model_id,
+                    contents=contents,
+                    config=types.GenerateContentConfig(response_modalities=["TEXT", "IMAGE"]),
+                )
+            else:
+                raise
         for cand in getattr(response, "candidates", None) or []:
             content = getattr(cand, "content", None)
             for part in getattr(content, "parts", None) or []:
