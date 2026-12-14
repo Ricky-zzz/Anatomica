@@ -253,8 +253,8 @@
               </div>
 
               <div id="comparison-summary-wrap" style="padding-top:0.75rem;border-top:1px solid var(--gray-200);">
-                <div class="micro-label" style="margin-bottom:0.4rem;">clinical notes</div>
-                <p id="comparison-summary-text" class="serif-prose" style="margin:0;"></p>
+                <div class="micro-label" style="margin-bottom:0.5rem;">clinical notes</div>
+                <div id="comparison-summary-text" class="clinical-notes-body"></div>
               </div>
 
               <div id="download-bar" style="display:flex;flex-wrap:wrap;gap:0.5rem;padding-top:0.75rem;border-top:1px solid var(--gray-200);"></div>
@@ -422,9 +422,41 @@
     </main>
   </div>
 
-  <!-- Image Lightbox Modal -->
-  <div id="img-modal" onclick="if(event.target===this) closeLightbox()" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-label="Image preview">
-    <img id="img-modal-src" src="" alt="Expanded clinical output" class="lightbox-img" onclick="closeLightbox()" />
+  <!-- Fullscreen Exploration Modal (2D Image & Interactive 3D Model) -->
+  <div id="img-modal" onclick="if(event.target===this) closeLightbox()" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-label="Expanded clinical viewer">
+    <div class="explore-panel" onclick="event.stopPropagation()">
+      <div class="explore-head">
+        <div class="explore-title-wrap">
+          <div id="explore-modal-title" class="heading-sm">Expanded Clinical Viewer</div>
+          <div id="explore-modal-hint" class="micro-label">scroll to zoom · drag to pan</div>
+        </div>
+        <div class="explore-controls">
+          <div id="explore-img-controls" class="viewer-controls hidden">
+            <button type="button" onclick="adjustExploreZoom(-0.25)" class="viewer-btn" title="Zoom out" aria-label="Zoom out">−</button>
+            <span id="explore-zoom-label" class="micro-label" style="min-width:3.2rem;text-align:center;">100%</span>
+            <button type="button" onclick="adjustExploreZoom(0.25)" class="viewer-btn" title="Zoom in" aria-label="Zoom in">+</button>
+            <button type="button" onclick="resetExploreZoom()" class="viewer-btn">fit</button>
+          </div>
+          <div id="explore-3d-controls" class="viewer-controls hidden">
+            <button type="button" onclick="resetExplore3DView('front')" class="viewer-btn">front</button>
+            <button type="button" onclick="resetExplore3DView('left')" class="viewer-btn">left</button>
+            <button type="button" onclick="resetExplore3DView('right')" class="viewer-btn">right</button>
+            <button type="button" onclick="resetExplore3DView('angle')" class="viewer-btn">angle</button>
+            <button type="button" onclick="toggleExplore3DMode()" id="explore-3d-toggle-btn" class="viewer-btn viewer-btn--inverted">png</button>
+          </div>
+          <a id="explore-download-link" href="#" download class="viewer-btn hidden">download ↓</a>
+          <button type="button" onclick="closeLightbox()" class="viewer-btn viewer-btn--inverted" aria-label="Close expanded view">close</button>
+        </div>
+      </div>
+
+      <div class="explore-stage">
+        <div id="explore-img-viewport" class="explore-img-viewport hidden">
+          <img id="img-modal-src" src="" alt="Expanded clinical output" class="explore-img" />
+          <div id="explore-img-fallback" class="explore-status-msg hidden">Image could not be loaded. Refresh the page or make sure the local server is running.</div>
+        </div>
+        <div id="explore-3d-stage" class="explore-3d-stage hidden"></div>
+      </div>
+    </div>
   </div>
 
   <!-- Delete Confirmation Modal -->
@@ -474,26 +506,40 @@
       });
     };
 
-    window.mount3DViewer = function(containerId, glbUrl, fallbackPngUrl) {
+    window.dispose3DViewer = function(containerId) {
+      const container = document.getElementById(containerId);
+      if (!container) return;
+      if (typeof container._dispose === 'function') {
+        container._dispose();
+      }
+      container.innerHTML = '';
+    };
+
+    window.mount3DViewer = function(containerId, glbUrl, fallbackPngUrl, options = {}) {
       const container = document.getElementById(containerId);
       if (!container) return;
 
+      if (typeof container._dispose === 'function') {
+        container._dispose();
+      }
       container.innerHTML = '';
-      const width = container.clientWidth || 380;
-      const height = 290;
+
+      const fillContainer = Boolean(options.fillContainer);
+      const width = container.clientWidth || (fillContainer ? 960 : 380);
+      const height = fillContainer ? (container.clientHeight || 620) : 290;
 
       const scene = new THREE.Scene();
       scene.background = new THREE.Color(getSceneBgHex());
 
-      const camera = new THREE.PerspectiveCamera(36, width / height, 0.1, 50);
-      camera.position.set(0, -0.04, 3.25);
+      const camera = new THREE.PerspectiveCamera(36, width / Math.max(height, 1), 0.1, 50);
+      camera.position.set(0, -0.04, fillContainer ? 2.95 : 3.25);
 
       const renderer = new THREE.WebGLRenderer({ antialias: true });
       renderer.setSize(width, height);
       renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
       renderer.outputColorSpace = THREE.SRGBColorSpace;
       renderer.toneMapping = THREE.NoToneMapping;
-      renderer.domElement.className = 'viewer-canvas';
+      renderer.domElement.className = fillContainer ? 'viewer-canvas viewer-canvas--full' : 'viewer-canvas';
       container.appendChild(renderer.domElement);
 
       window._activeScenes.push({ scene, domElement: renderer.domElement });
@@ -560,8 +606,26 @@
       );
 
       let alive = true;
+      let resizeObs = null;
+      const handleResize = () => {
+        if (!alive) return;
+        const w = container.clientWidth || width;
+        const h = fillContainer ? (container.clientHeight || height) : 290;
+        if (w > 10 && h > 10) {
+          camera.aspect = w / h;
+          camera.updateProjectionMatrix();
+          renderer.setSize(w, h);
+        }
+      };
+      if (fillContainer && typeof ResizeObserver !== 'undefined') {
+        resizeObs = new ResizeObserver(handleResize);
+        resizeObs.observe(container);
+      }
+
       function animate() {
         if (!alive || !document.body.contains(renderer.domElement)) {
+          if (resizeObs) resizeObs.disconnect();
+          controls.dispose();
           renderer.dispose();
           return;
         }
@@ -571,13 +635,23 @@
       }
       animate();
 
+      container._dispose = () => {
+        alive = false;
+        if (resizeObs) resizeObs.disconnect();
+        controls.dispose();
+        renderer.dispose();
+      };
+
+      const zDist = fillContainer ? 2.95 : 3.25;
       container._resetView = (mode) => {
         if (mode === 'front') {
-          camera.position.set(0, -0.04, 3.25);
+          camera.position.set(0, -0.04, zDist);
         } else if (mode === 'left') {
-          camera.position.set(1.8, 0.0, 2.7);
+          camera.position.set(1.75, 0.0, zDist * 0.82);
+        } else if (mode === 'right') {
+          camera.position.set(-1.75, 0.0, zDist * 0.82);
         } else {
-          camera.position.set(-1.6, 0.15, 2.8);
+          camera.position.set(-1.55, 0.14, zDist * 0.86);
         }
         controls.target.set(0, -0.05, 0);
         controls.update();
@@ -698,8 +772,15 @@
       if (dotEl) dotEl.classList.toggle('status-dot--pulse', pulsing);
     }
 
+    let latestArmMedia = { arm1: null, arm2: null };
+    let exploreState = { mode: 'image', zoom: 1, panX: 0, panY: 0, dragging: false, startX: 0, startY: 0, showingPng: false, glbUrl: '', pngUrl: '' };
+
     function trashIconSvg() {
       return `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18"/><path d="M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/></svg>`;
+    }
+
+    function maximizeIconSvg() {
+      return `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/></svg>`;
     }
 
     async function init() {
@@ -1029,6 +1110,7 @@
     }
 
     function setupArmColumns(selectedArms) {
+      latestArmMedia = { arm1: null, arm2: null };
       const grid = document.getElementById('arms-grid');
       grid.className = selectedArms.length === 1 ? 'grid-single' : 'grid-2';
 
@@ -1099,16 +1181,28 @@
       const box = document.getElementById(`output-${arm}`);
       if (!box) return;
 
+      const ts = Date.now();
       if (arm === 'arm1') {
+        const imgUrl = data.image_url ? `${data.image_url}?t=${ts}` : '';
+        latestArmMedia.arm1 = { rawUrl: data.image_url || '', loadedUrl: imgUrl };
         box.innerHTML = `
-          <div style="width:100%;display:flex;flex-direction:column;gap:0.5rem;">
-            <img src="${data.image_url}?t=${Date.now()}" onclick="openModal('${data.image_url}')" alt="Generated 2D clinical image" class="output-img" />
+          <div style="width:100%;display:flex;flex-direction:column;gap:0.35rem;">
+            <div class="viewer-toolbar">
+              <span class="micro-label">click image or expand to inspect</span>
+              <div class="viewer-controls">
+                <button type="button" onclick="openExploreArm('arm1')" class="viewer-btn viewer-btn--icon" title="Maximize 2D image" aria-label="Maximize 2D image">${maximizeIconSvg()}</button>
+              </div>
+            </div>
+            <img id="arm1-output-img" src="${escapeHtml(imgUrl)}" onclick="openExploreArm('arm1')" alt="Generated 2D clinical image" class="output-img" />
             ${data.is_mock ? '<div class="notice-strip">Offline placeholder shown. Configure image provider credentials in .env for live generation.</div>' : ''}
           </div>
         `;
       } else {
-        const viewerId = `viewer-3d-${Date.now()}`;
+        const viewerId = `viewer-3d-${ts}`;
         const hasGlb = Boolean(data.glb_url);
+        const glbUrl = data.glb_url ? `${data.glb_url}?t=${ts}` : '';
+        const pngUrl = data.image_url ? `${data.image_url}?t=${ts}` : '';
+        latestArmMedia.arm2 = { rawUrl: data.image_url || '', loadedUrl: pngUrl, glbRawUrl: data.glb_url || '', glbUrl, hasGlb };
         box.innerHTML = `
           <div style="width:100%;display:flex;flex-direction:column;gap:0.35rem;">
             <div class="viewer-toolbar">
@@ -1117,14 +1211,15 @@
                 ${hasGlb ? `<button type="button" onclick="document.getElementById('${viewerId}')?._resetView?.('front')" class="viewer-btn">front</button>` : ''}
                 ${hasGlb ? `<button type="button" onclick="document.getElementById('${viewerId}')?._resetView?.('angle')" class="viewer-btn">angle</button>` : ''}
                 ${hasGlb ? `<button type="button" onclick="toggleArm2Mode('${viewerId}')" id="toggle-${viewerId}" class="viewer-btn viewer-btn--inverted">png</button>` : ''}
+                <button type="button" onclick="openExploreArm('arm2')" class="viewer-btn viewer-btn--icon" title="Maximize 3D model" aria-label="Maximize 3D model">${maximizeIconSvg()}</button>
               </div>
             </div>
             <div id="${viewerId}" style="width:100%;height:290px;border-radius:var(--radius-thumb);overflow:hidden;"></div>
-            <img id="png-${viewerId}" src="${data.image_url}?t=${Date.now()}" onclick="openModal('${data.image_url}')" alt="3D frontal render" class="output-img hidden" />
+            <img id="png-${viewerId}" src="${escapeHtml(pngUrl)}" onclick="openExploreArm('arm2', true)" alt="3D frontal render" class="output-img hidden" />
           </div>
         `;
         if (hasGlb && window.mount3DViewer) {
-          setTimeout(() => window.mount3DViewer(viewerId, `${data.glb_url}?t=${Date.now()}`, data.image_url), 20);
+          setTimeout(() => window.mount3DViewer(viewerId, glbUrl, pngUrl), 20);
         } else {
           document.getElementById(viewerId).classList.add('hidden');
           document.getElementById(`png-${viewerId}`).classList.remove('hidden');
@@ -1148,13 +1243,21 @@
       document.getElementById('breadcrumb').textContent = (run.title || '').toLowerCase();
 
       const s = run.schema || {};
+      const skinSpecified = s.skin_tone_specified !== false;
+      const skinBadgeText = skinSpecified ? s.skin_tone : `${s.skin_tone} (default)`;
       const badges = [
         `<span class="pill pill--inverted">${escapeHtml(run.category)}</span>`,
-        `<span class="pill">${escapeHtml(s.age)} · ${escapeHtml(s.sex)} · ${escapeHtml(s.skin_tone)}</span>`,
+        `<span class="pill">${escapeHtml(s.age)} · ${escapeHtml(s.sex)} · ${escapeHtml(skinBadgeText)}</span>`,
         ...(s.signs || []).map(sign => {
           const lat = sign.laterality ? ` [${sign.laterality}]` : '';
           return `<span class="pill">${escapeHtml(sign.sign)} (${escapeHtml(sign.severity)})${escapeHtml(lat)}</span>`;
-        })
+        }),
+        ...(s.custom_cues || []).map(cue => {
+          const lat = cue.laterality ? ` [${cue.laterality}]` : '';
+          const lbl = cue.description || String(cue.id || '').replace(/_/g, ' ');
+          return `<span class="pill">${escapeHtml(lbl)} (${escapeHtml(cue.severity || 'moderate')})${escapeHtml(lat)} · custom</span>`;
+        }),
+        ...(s.mentioned_conditions || []).map(cond => `<span class="pill">condition: ${escapeHtml(cond)}</span>`),
       ];
       document.getElementById('schema-badges').innerHTML = badges.join('');
 
@@ -1185,6 +1288,9 @@
       const skinToneCell = (armObj) => {
         if (!armObj) return null;
         const evalTone = armObj.verification?.skin_tone_evaluated;
+        if (s.skin_tone_specified === false) {
+          return `<span class="cell-muted">${escapeHtml(evalTone || 'n/a')} · auto default</span>`;
+        }
         const evalNum = parseMonkNum(evalTone);
         if (!evalTone || expectedMonk === null || evalNum === null) {
           return `<span class="cell-muted">${escapeHtml(evalTone || 'n/a')}</span>`;
@@ -1201,8 +1307,12 @@
         const v = armObj.verification || {};
         const missing = (v.missing_signs || []).map(x => x.replace(/_/g, ' '));
         const extra = (v.extra_signs || []).map(x => x.replace(/_/g, ' '));
+        const unsup = (armObj.render_metadata?.parameters?.unsupported_custom_cues || [])
+          .map(c => c.description || String(c.id || '').replace(/_/g, ' '))
+          .filter(Boolean);
         let sub = '';
         if (missing.length) sub += `<div class="micro-label" style="margin-top:0.25rem;color:var(--gray-500);">missed: ${escapeHtml(missing.join(', '))}</div>`;
+        if (unsup.length) sub += `<div class="micro-label" style="margin-top:0.2rem;color:var(--gray-500);">2d only: ${escapeHtml(unsup.join(', '))}</div>`;
         if (extra.length) sub += `<div class="micro-label" style="margin-top:0.2rem;color:var(--gray-400);">extra: ${escapeHtml(extra.join(', '))}</div>`;
         return `${statusTag(m.recall_label, m.accuracy_passed)}${sub}`;
       };
@@ -1235,13 +1345,47 @@
         </tr>
       `).join('');
 
-      const noteParts = [];
-      if (run.summary_text) noteParts.push(run.summary_text);
-      if (a1?.verification?.notes) noteParts.push(`Image VLM: ${a1.verification.notes}`);
-      if (a2?.verification?.notes) noteParts.push(`3D VLM: ${a2.verification.notes}`);
-      const notesText = noteParts.join(' — ');
-      document.getElementById('comparison-summary-text').textContent = notesText;
-      document.getElementById('comparison-summary-wrap').classList.toggle('hidden', !notesText);
+      const cleanNote = (text) => {
+        if (!text) return '';
+        return String(text)
+          .replace(/\s*[—–]\s*/g, ', ')
+          .replace(/\s*--\s*/g, ', ')
+          .replace(/\s*;\s*/g, '. ')
+          .replace(/(\.\s+)([a-z])/g, (_, sep, ch) => sep + ch.toUpperCase())
+          .replace(/\braw input\b/gi, 'your prompt')
+          .replace(/\bthe schema\b/gi, 'the requested profile')
+          .replace(/\s{2,}/g, ' ')
+          .trim();
+      };
+
+      const summaryHtmlParts = [];
+      if (run.summary_text) {
+        summaryHtmlParts.push(`<p class="serif-prose" style="margin:0;">${escapeHtml(cleanNote(run.summary_text))}</p>`);
+      }
+
+      const armNotes = [];
+      if (a1?.verification?.notes) {
+        armNotes.push({ label: '2D Image', text: cleanNote(a1.verification.notes) });
+      }
+      if (a2?.verification?.notes) {
+        armNotes.push({ label: '3D Model', text: cleanNote(a2.verification.notes) });
+      }
+      if (armNotes.length) {
+        summaryHtmlParts.push(`
+          <div class="clinical-note-list">
+            ${armNotes.map(item => `
+              <div class="clinical-note-row">
+                <span class="clinical-note-label">${escapeHtml(item.label)}</span>
+                <span class="clinical-note-copy">${escapeHtml(item.text)}</span>
+              </div>
+            `).join('')}
+          </div>
+        `);
+      }
+
+      const summaryEl = document.getElementById('comparison-summary-text');
+      summaryEl.innerHTML = summaryHtmlParts.join('');
+      document.getElementById('comparison-summary-wrap').classList.toggle('hidden', summaryHtmlParts.length === 0);
 
       const dl = [];
       if (a1?.image_url) dl.push(`<a href="${a1.image_url}" download class="btn-secondary">image png ↓</a>`);
@@ -1549,14 +1693,211 @@
       return `${(ms / 1000).toFixed(1)}s`;
     }
 
-    function openModal(src) {
-      document.getElementById('img-modal-src').src = src;
+    function applyExploreImgTransform() {
+      const img = document.getElementById('img-modal-src');
+      const vp = document.getElementById('explore-img-viewport');
+      const lbl = document.getElementById('explore-zoom-label');
+      if (!img || !vp) return;
+      img.style.transform = `translate(${exploreState.panX}px, ${exploreState.panY}px) scale(${exploreState.zoom})`;
+      vp.classList.toggle('is-zoomed', exploreState.zoom > 1.01);
+      if (lbl) lbl.textContent = `${Math.round(exploreState.zoom * 100)}%`;
+    }
+
+    function resetExploreZoom() {
+      exploreState.zoom = 1;
+      exploreState.panX = 0;
+      exploreState.panY = 0;
+      applyExploreImgTransform();
+    }
+
+    function adjustExploreZoom(delta) {
+      const next = Math.min(5, Math.max(0.5, Number((exploreState.zoom + delta).toFixed(2))));
+      exploreState.zoom = next;
+      if (next <= 1.01) {
+        exploreState.panX = 0;
+        exploreState.panY = 0;
+      }
+      applyExploreImgTransform();
+    }
+
+    function loadExploreImage(primarySrc, fallbackSrc = '') {
+      const img = document.getElementById('img-modal-src');
+      const errMsg = document.getElementById('explore-img-fallback');
+      if (!img) return;
+      img.classList.remove('hidden');
+      errMsg?.classList.add('hidden');
+      img.dataset.retried = '';
+      img.onerror = () => {
+        if (!img.dataset.retried && fallbackSrc && fallbackSrc !== img.src) {
+          img.dataset.retried = '1';
+          img.src = fallbackSrc;
+          return;
+        }
+        img.classList.add('hidden');
+        errMsg?.classList.remove('hidden');
+      };
+      img.onload = () => {
+        img.classList.remove('hidden');
+        errMsg?.classList.add('hidden');
+      };
+      img.src = primarySrc || fallbackSrc || '';
+    }
+
+    function openExploreArm(arm, forcePng = false) {
+      const media = latestArmMedia[arm];
+      if (!media) return;
+      if (arm === 'arm1' || forcePng || !media.hasGlb) {
+        const inlineImg = arm === 'arm1' ? document.getElementById('arm1-output-img') : null;
+        const bestSrc = (inlineImg && inlineImg.complete && inlineImg.naturalWidth > 0 ? inlineImg.currentSrc : '')
+          || media.loadedUrl
+          || media.rawUrl;
+        openModal(bestSrc, {
+          title: arm === 'arm1' ? '2D Image (Arm 1)' : '3D Frontal Render (Arm 2)',
+          fallbackSrc: media.rawUrl,
+          downloadUrl: media.rawUrl,
+          downloadLabel: 'png ↓',
+        });
+        return;
+      }
+      openExplore3D(media.glbUrl || media.glbRawUrl, media.loadedUrl || media.rawUrl, media.glbRawUrl || media.glbUrl);
+    }
+
+    function openModal(src, opts = {}) {
+      if (window.dispose3DViewer) window.dispose3DViewer('explore-3d-stage');
+      exploreState.mode = 'image';
+      exploreState.showingPng = true;
+      exploreState.pngUrl = src || opts.fallbackSrc || '';
+      exploreState.glbUrl = '';
+
+      document.getElementById('explore-modal-title').textContent = opts.title || '2D Image Preview';
+      document.getElementById('explore-modal-hint').textContent = 'scroll or +/- to zoom · drag to pan · double-click to toggle zoom';
+      document.getElementById('explore-img-controls').classList.remove('hidden');
+      document.getElementById('explore-3d-controls').classList.add('hidden');
+      document.getElementById('explore-img-viewport').classList.remove('hidden');
+      document.getElementById('explore-3d-stage').classList.add('hidden');
+
+      const dl = document.getElementById('explore-download-link');
+      const dlHref = opts.downloadUrl || src;
+      if (dl && dlHref) {
+        dl.href = dlHref;
+        dl.textContent = opts.downloadLabel || 'png ↓';
+        dl.classList.remove('hidden');
+      } else if (dl) {
+        dl.classList.add('hidden');
+      }
+
+      resetExploreZoom();
+      loadExploreImage(src, opts.fallbackSrc || '');
       document.getElementById('img-modal').classList.remove('hidden');
+      document.body.style.overflow = 'hidden';
+    }
+
+    function openExplore3D(glbUrl, pngUrl, downloadUrl = '') {
+      exploreState.mode = '3d';
+      exploreState.showingPng = false;
+      exploreState.glbUrl = glbUrl;
+      exploreState.pngUrl = pngUrl || '';
+
+      document.getElementById('explore-modal-title').textContent = '3D Parametric Model (Arm 2)';
+      document.getElementById('explore-modal-hint').textContent = 'drag to orbit · scroll to zoom · right-drag to pan';
+      document.getElementById('explore-img-controls').classList.add('hidden');
+      document.getElementById('explore-3d-controls').classList.remove('hidden');
+      document.getElementById('explore-img-viewport').classList.add('hidden');
+      document.getElementById('explore-3d-stage').classList.remove('hidden');
+      const toggleBtn = document.getElementById('explore-3d-toggle-btn');
+      if (toggleBtn) toggleBtn.textContent = 'png';
+
+      const dl = document.getElementById('explore-download-link');
+      const dlHref = downloadUrl || glbUrl;
+      if (dl && dlHref) {
+        dl.href = dlHref;
+        dl.textContent = 'glb ↓';
+        dl.classList.remove('hidden');
+      } else if (dl) {
+        dl.classList.add('hidden');
+      }
+
+      document.getElementById('img-modal').classList.remove('hidden');
+      document.body.style.overflow = 'hidden';
+      requestAnimationFrame(() => {
+        if (window.mount3DViewer) {
+          window.mount3DViewer('explore-3d-stage', glbUrl, pngUrl, { fillContainer: true });
+        }
+      });
+    }
+
+    function resetExplore3DView(view) {
+      document.getElementById('explore-3d-stage')?._resetView?.(view);
+    }
+
+    function toggleExplore3DMode() {
+      const stage3d = document.getElementById('explore-3d-stage');
+      const vpImg = document.getElementById('explore-img-viewport');
+      const imgCtrl = document.getElementById('explore-img-controls');
+      const toggleBtn = document.getElementById('explore-3d-toggle-btn');
+      if (!exploreState.showingPng) {
+        exploreState.showingPng = true;
+        stage3d.classList.add('hidden');
+        vpImg.classList.remove('hidden');
+        imgCtrl.classList.remove('hidden');
+        if (toggleBtn) toggleBtn.textContent = '3d';
+        document.getElementById('explore-modal-hint').textContent = 'scroll or +/- to zoom · drag to pan';
+        resetExploreZoom();
+        loadExploreImage(exploreState.pngUrl, latestArmMedia.arm2?.rawUrl || '');
+      } else {
+        exploreState.showingPng = false;
+        vpImg.classList.add('hidden');
+        imgCtrl.classList.add('hidden');
+        stage3d.classList.remove('hidden');
+        if (toggleBtn) toggleBtn.textContent = 'png';
+        document.getElementById('explore-modal-hint').textContent = 'drag to orbit · scroll to zoom · right-drag to pan';
+      }
     }
 
     function closeLightbox() {
       document.getElementById('img-modal')?.classList.add('hidden');
+      document.body.style.overflow = '';
+      if (window.dispose3DViewer) window.dispose3DViewer('explore-3d-stage');
     }
+
+    (function bindExploreImageInteractions() {
+      const vp = document.getElementById('explore-img-viewport');
+      if (!vp) return;
+      vp.addEventListener('wheel', (e) => {
+        e.preventDefault();
+        adjustExploreZoom(e.deltaY < 0 ? 0.2 : -0.2);
+      }, { passive: false });
+
+      vp.addEventListener('dblclick', () => {
+        if (exploreState.zoom > 1.2) {
+          resetExploreZoom();
+        } else {
+          exploreState.zoom = 2;
+          applyExploreImgTransform();
+        }
+      });
+
+      vp.addEventListener('mousedown', (e) => {
+        if (exploreState.zoom <= 1.01) return;
+        exploreState.dragging = true;
+        exploreState.startX = e.clientX - exploreState.panX;
+        exploreState.startY = e.clientY - exploreState.panY;
+        vp.classList.add('is-dragging');
+      });
+
+      window.addEventListener('mousemove', (e) => {
+        if (!exploreState.dragging) return;
+        exploreState.panX = e.clientX - exploreState.startX;
+        exploreState.panY = e.clientY - exploreState.startY;
+        applyExploreImgTransform();
+      });
+
+      window.addEventListener('mouseup', () => {
+        if (!exploreState.dragging) return;
+        exploreState.dragging = false;
+        vp.classList.remove('is-dragging');
+      });
+    })();
 
     function openDeleteModal({ mode, runId = null, title, desc, confirmText, lockResultsCheckbox = false }) {
       pendingDelete = { mode, runId };
@@ -1695,6 +2036,12 @@
     window.handleSearch = handleSearch;
     window.toggleSteps = toggleSteps;
     window.openModal = openModal;
+    window.openExploreArm = openExploreArm;
+    window.openExplore3D = openExplore3D;
+    window.adjustExploreZoom = adjustExploreZoom;
+    window.resetExploreZoom = resetExploreZoom;
+    window.resetExplore3DView = resetExplore3DView;
+    window.toggleExplore3DMode = toggleExplore3DMode;
     window.closeLightbox = closeLightbox;
     window.confirmDeleteRun = confirmDeleteRun;
     window.confirmClearAll = confirmClearAll;

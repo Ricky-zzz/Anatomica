@@ -1,5 +1,6 @@
 import logging
 from pathlib import Path
+import re
 import time
 from typing import Any, Dict, List, Optional, Tuple
 from config.settings import settings
@@ -22,6 +23,25 @@ def _normalize_sign_list(items: Any) -> List[str]:
             if isinstance(val, str) and val.strip():
                 out.append(val.strip())
     return out
+
+
+def _humanize_note(text: Any) -> str:
+    """Clean up VLM verification notes so they read naturally without em dashes or robotic phrasing."""
+    if not isinstance(text, str):
+        return ""
+    cleaned = text.strip()
+    if not cleaned:
+        return ""
+    # Replace em/en dashes and double hyphens used as clause breaks with natural punctuation
+    cleaned = re.sub(r"\s*[—–]\s*", ", ", cleaned)
+    cleaned = re.sub(r"\s*--\s*", ", ", cleaned)
+    cleaned = re.sub(r"\s*;\s*", ". ", cleaned)
+    cleaned = re.sub(r"\braw input\b", "your prompt", cleaned, flags=re.IGNORECASE)
+    cleaned = re.sub(r"\bthe schema\b", "the requested profile", cleaned, flags=re.IGNORECASE)
+    # Capitalize the letter right after a newly created sentence break
+    cleaned = re.sub(r"(\.\s+)([a-z])", lambda m: m.group(1) + m.group(2).upper(), cleaned)
+    cleaned = re.sub(r"\s{2,}", " ", cleaned).strip()
+    return cleaned
 
 
 class VerifierAgent:
@@ -62,18 +82,30 @@ class VerifierAgent:
                 "model": "missing-image",
             }
 
+        expected_ids = [s.sign for s in schema.signs] + [c.id for c in getattr(schema, "custom_cues", []) or []]
+        skin_spec = bool(getattr(schema, "skin_tone_specified", False))
+        skin_guidance = (
+            f"The user explicitly requested skin tone {schema.skin_tone.value}; evaluate how closely the image matches it.\n"
+            if skin_spec
+            else (
+                "The user did NOT specify a skin tone (a neutral default was applied automatically). "
+                "Still estimate skin_tone_evaluated for telemetry, but do NOT mention skin tone matching or mismatching in your notes.\n"
+            )
+        )
         prompt = (
             "You are an expert clinical facial evaluator for nursing education.\n"
             f"Given the expected trait schema: {schema.model_dump_json()}\n"
+            f"All expected sign/cue IDs to check (both standardized signs and custom_cues): {expected_ids}\n"
+            f"{skin_guidance}"
             "Inspect this generated patient facial image carefully (checking laterality: patient's anatomical left vs right).\n"
             "Output ONLY a strict JSON evaluation with:\n"
             "{\n"
-            '  "present_signs": ["list of sign IDs clearly visible in the image matching the schema"],\n'
-            '  "missing_signs": ["expected sign IDs from the schema that are NOT visible or on the wrong side"],\n'
+            '  "present_signs": ["list of expected sign or custom_cue IDs clearly visible in the image on the correct side"],\n'
+            '  "missing_signs": ["expected sign or custom_cue IDs that are NOT visible or are on the wrong side"],\n'
             '  "extra_signs": ["abnormal signs visible in the image that were NOT requested"],\n'
             '  "skin_tone_evaluated": "estimated monk_1..monk_10",\n'
             '  "plausibility_score_1_to_5": 4,\n'
-            '  "notes": "short clinical comment"\n'
+            '  "notes": "1 to 2 short sentences in plain, friendly everyday language describing what looks accurate or missing. Avoid technical jargon like schema or raw input, and do not use em dashes or semicolons."\n'
             "}"
         )
         try:
@@ -98,6 +130,8 @@ class VerifierAgent:
             report = dict(res.data)
             for key in ("present_signs", "missing_signs", "extra_signs"):
                 report[key] = _normalize_sign_list(report.get(key))
+            if "notes" in report:
+                report["notes"] = _humanize_note(report.get("notes"))
             return report, {
                 "duration_ms": res.duration_ms,
                 "prompt_tokens": res.prompt_tokens,
@@ -126,7 +160,7 @@ class VerifierAgent:
         if error:
             note = f"Automated verification fallback ({error})."
         return {
-            "present_signs": [s.sign for s in schema.signs],
+            "present_signs": [s.sign for s in schema.signs] + [c.id for c in getattr(schema, "custom_cues", []) or []],
             "missing_signs": [],
             "extra_signs": [],
             "skin_tone_evaluated": schema.skin_tone.value,

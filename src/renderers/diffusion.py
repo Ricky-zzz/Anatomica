@@ -149,7 +149,9 @@ class DiffusionRenderer(BaseRenderer):
             "mode": "image_edit" if use_edit else "text_to_image",
             "prompt": prompt,
             "skin_tone": schema.skin_tone.value,
+            "skin_tone_specified": bool(getattr(schema, "skin_tone_specified", False)),
             "traits": [s.model_dump() for s in schema.signs],
+            "custom_cues": [c.model_dump() for c in getattr(schema, "custom_cues", [])],
         }
         if use_edit and source_image_path is not None:
             metadata["edit_source"] = str(source_image_path)
@@ -525,6 +527,29 @@ class DiffusionRenderer(BaseRenderer):
             desc = f"CLEARLY VISIBLE, UNMISTAKABLE {desc}"
         return desc
 
+    def _describe_custom_cue(self, cue, emphasize: bool = False) -> str:
+        """Build a grounded viewer-perspective visual clause for an open-ended CustomCue."""
+        severity = cue.severity.value
+        desc = (cue.description or cue.id.replace("_", " ")).strip()
+        if cue.laterality and cue.laterality.value in ("left", "right"):
+            side = cue.laterality.value
+            opposite = "right" if side == "left" else "left"
+            viewer_side = "right" if side == "left" else "left"
+            other_viewer = "left" if viewer_side == "right" else "right"
+            phrase = (
+                f"{severity} {desc} on ONLY the patient's {side} side "
+                f"(on the viewer's {viewer_side} side of the photograph), "
+                f"while the patient's {opposite} side (on the viewer's {other_viewer} side) remains normal"
+            )
+        elif cue.laterality and cue.laterality.value == "bilateral":
+            phrase = f"{severity} {desc} (bilateral)"
+        else:
+            phrase = f"{severity} {desc}"
+
+        if emphasize:
+            phrase = f"CLEARLY VISIBLE, UNMISTAKABLE {phrase}"
+        return phrase
+
     @staticmethod
     def _skin_descriptor(skin_tone_value: str) -> str:
         """Convert Monk Skin Tone ID into visual skin-tone text without leaking the word 'monk'."""
@@ -541,20 +566,22 @@ class DiffusionRenderer(BaseRenderer):
     ) -> str:
         """
         Deterministically compiles a clinical photography prompt from TraitSchema using
-        grounded visual phrasing from config/signs.json and Monk-safe skin descriptors.
+        grounded visual phrasing from config/signs.json, open-ended custom cues, and Monk-safe skin descriptors.
         """
         missing_set = set(missing_signs or [])
         sign_descriptions = [
             self._describe_sign(s, emphasize=(s.sign in missing_set))
             for s in schema.signs
         ]
+        for cue in getattr(schema, "custom_cues", []) or []:
+            sign_descriptions.append(self._describe_custom_cue(cue, emphasize=(cue.id in missing_set)))
         signs_text = "; ".join(sign_descriptions) if sign_descriptions else "no acute distress, normal resting expression"
 
         age_phrase = AGE_PHRASES.get(schema.age.value, f"an {schema.age.value}")
         skin_desc = self._skin_descriptor(schema.skin_tone.value)
         skin_clause = (
             f"IMPORTANT accurate {skin_desc}"
-            if skin_tone_mismatch
+            if (skin_tone_mismatch and getattr(schema, "skin_tone_specified", False))
             else skin_desc
         )
 
@@ -604,7 +631,10 @@ class DiffusionRenderer(BaseRenderer):
             for s in schema.signs
             if (not missing_set or s.sign in missing_set)
         ]
-        if skin_tone_mismatch:
+        for cue in getattr(schema, "custom_cues", []) or []:
+            if not missing_set or cue.id in missing_set:
+                edits.append(self._describe_custom_cue(cue, emphasize=True))
+        if skin_tone_mismatch and getattr(schema, "skin_tone_specified", False):
             edits.append(f"adjust facial and neck skin tone to match a {self._skin_descriptor(schema.skin_tone.value)}")
 
         edit_clause = "; ".join(edits) if edits else "preserve all clinical signs accurately"
@@ -624,18 +654,24 @@ class DiffusionRenderer(BaseRenderer):
         draw.text((25, 28), banner, fill=(255, 255, 255))
 
         y = 85
-        draw.text((25, y), f"Demographics: {schema.age.value} | {schema.sex.value} | {schema.skin_tone.value}", fill=(30, 30, 30))
+        tone_tag = schema.skin_tone.value if getattr(schema, "skin_tone_specified", False) else f"{schema.skin_tone.value} (default)"
+        draw.text((25, y), f"Demographics: {schema.age.value} | {schema.sex.value} | {tone_tag}", fill=(30, 30, 30))
         y += 35
         draw.text((25, y), "Clinical Signs Rendered:", fill=(30, 30, 30))
         y += 25
 
-        if not schema.signs:
+        cues = getattr(schema, "custom_cues", []) or []
+        if not schema.signs and not cues:
             draw.text((40, y), "- None (Baseline healthy presentation)", fill=(80, 80, 80))
         else:
             for s in schema.signs:
                 lat = f" [{s.laterality.value}]" if s.laterality else ""
                 draw.text((40, y), f"- {s.sign} ({s.severity.value}, {s.region}){lat}", fill=(180, 20, 20))
-                y += 25
+                y += 22
+            for c in cues:
+                lat = f" [{c.laterality.value}]" if c.laterality else ""
+                draw.text((40, y), f"- [custom] {c.description[:44]} ({c.severity.value}){lat}", fill=(120, 40, 140))
+                y += 22
 
         draw.ellipse([176, 230, 336, 430], outline=(100, 100, 120), width=3, fill=(224, 186, 155))
         draw.ellipse([210, 300, 235, 320], fill=(255, 255, 255), outline=(50, 50, 50))

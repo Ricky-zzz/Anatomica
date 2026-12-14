@@ -31,19 +31,23 @@ def _to_web_path(path: Optional[Path]) -> Optional[str]:
 
 
 def _classify_category(schema: TraitSchema) -> str:
-    if schema.source == "disease_expanded":
+    if schema.source == "disease_expanded" and not getattr(schema, "custom_cues", []):
         return "Disease-Only"
     asymmetric_ids = {"ptosis", "facial_droop", "epiphora"}
     color_ids = {"jaundice", "pallor", "cyanosis", "flushing"}
     if any(s.sign in asymmetric_ids or (s.laterality and s.laterality.value in ("left", "right")) for s in schema.signs):
         return "Asymmetric"
+    if any(c.laterality and c.laterality.value in ("left", "right") for c in getattr(schema, "custom_cues", []) or []):
+        return "Asymmetric"
     if any(s.sign in color_ids for s in schema.signs):
         return "Color"
+    if getattr(schema, "custom_cues", []):
+        return "Custom"
     return "Symmetric"
 
 
 def _compute_recall(schema: TraitSchema, verification: Dict[str, Any]) -> Dict[str, Any]:
-    expected = [s.sign for s in schema.signs]
+    expected = [s.sign for s in schema.signs] + [c.id for c in getattr(schema, "custom_cues", []) or []]
     present = set(verification.get("present_signs") or [])
     missing = list(verification.get("missing_signs") or [])
     extra = list(verification.get("extra_signs") or [])
@@ -66,7 +70,9 @@ def _compute_recall(schema: TraitSchema, verification: Dict[str, Any]) -> Dict[s
 
 
 def _has_skin_tone_mismatch(schema: TraitSchema, verification: Dict[str, Any], threshold: int = 2) -> bool:
-    """Return True when VLM-evaluated Monk tier diverges from expected tier by >= threshold."""
+    """Return True when skin tone was explicitly requested and VLM-evaluated Monk tier diverges by >= threshold."""
+    if not getattr(schema, "skin_tone_specified", False):
+        return False
     exp_m = re.search(r"monk_?(10|[1-9])", schema.skin_tone.value.lower())
     eval_raw = str(verification.get("skin_tone_evaluated") or "").lower()
     ev_m = re.search(r"monk_?(10|[1-9])", eval_raw)
@@ -248,14 +254,20 @@ class GenerationPipeline:
             schema, parse_meta = self.parser.refine_with_meta(
                 base_schema, followup_instruction, model_override=active_model, temperature=active_temp
             )
-            parse_detail = f"Updated {len(schema.signs)} signs ({schema.age.value} {schema.sex.value}, {schema.skin_tone.value})"
+            n_total = len(schema.signs) + len(schema.custom_cues)
+            tone_lbl = schema.skin_tone.value if schema.skin_tone_specified else f"{schema.skin_tone.value} default"
+            cue_part = f" (+{len(schema.custom_cues)} custom)" if schema.custom_cues else ""
+            parse_detail = f"Updated {n_total} cues{cue_part} ({schema.age.value} {schema.sex.value}, {tone_lbl})"
         else:
             for arm_key in selected_arms:
                 yield {"type": "step_update", "arm": arm_key, "step": "parse", "status": "running", "detail": "Extracting TraitSchema JSON"}
             schema, parse_meta = self.parser.parse_with_meta(
                 prompt, model_override=active_model, temperature=active_temp
             )
-            parse_detail = f"Extracted {len(schema.signs)} traits ({schema.age.value} {schema.sex.value}, {schema.skin_tone.value})"
+            n_total = len(schema.signs) + len(schema.custom_cues)
+            tone_lbl = schema.skin_tone.value if schema.skin_tone_specified else f"{schema.skin_tone.value} default"
+            cue_part = f" (+{len(schema.custom_cues)} custom)" if schema.custom_cues else ""
+            parse_detail = f"Extracted {n_total} cues{cue_part} ({schema.age.value} {schema.sex.value}, {tone_lbl})"
 
         parse_step_info = {
             "id": "parse",
@@ -269,18 +281,28 @@ class GenerationPipeline:
         for arm_key in selected_arms:
             yield {"type": "step_update", "arm": arm_key, **parse_step_info}
 
-        # --- Shared Stage 2: Disease Expansion (only if no explicit facial signs detected) ---
+        # --- Shared Stage 2: Disease Expansion (runs on named conditions OR disease-only prompts, merging with explicit cues) ---
         expand_meta: Dict[str, Any] = {"duration_ms": 0.0, "total_tokens": 0, "schema_first_try": True}
-        if not schema.signs:
+        conditions = list(getattr(schema, "mentioned_conditions", []) or [])
+        should_expand = bool(conditions) or (not schema.signs and not schema.custom_cues)
+        if should_expand:
+            expand_query = ", ".join(conditions) if conditions else prompt
             for arm_key in selected_arms:
-                yield {"type": "step_update", "arm": arm_key, "step": "expand", "status": "running", "detail": "Expanding condition to visible signs"}
+                yield {"type": "step_update", "arm": arm_key, "step": "expand", "status": "running", "detail": f"Expanding {expand_query} to visible signs"}
             proposed, expand_meta = self.expander.expand_with_meta(
-                prompt, model_override=active_model, temperature=active_temp
+                expand_query, model_override=active_model, temperature=active_temp
             )
-            schema = schema.model_copy(update={"signs": proposed, "source": "disease_expanded"})
-            expand_detail = f"Expanded {len(proposed)} visible signs"
+            existing_ids = {s.sign for s in schema.signs}
+            added = [p for p in proposed if p.sign not in existing_ids]
+            merged_signs = list(schema.signs) + added
+            new_source = "disease_expanded" if not schema.signs and not schema.custom_cues else schema.source
+            schema = schema.model_copy(update={"signs": merged_signs, "source": new_source})
+            if conditions and (existing_ids or schema.custom_cues):
+                expand_detail = f"Added {len(added)} signs from {', '.join(conditions)} (kept direct cues)"
+            else:
+                expand_detail = f"Expanded {len(added)} visible signs"
         else:
-            expand_detail = "Direct signs provided (0ms)"
+            expand_detail = "Direct cues provided (0ms)"
 
         expand_step_info = {
             "id": "expand",
@@ -359,11 +381,12 @@ class GenerationPipeline:
             yield {"type": "step_update", "arm": "arm1", "id": "compile", "label": "Compile Prompt", "status": "running", "detail": "Grounding signs from signs.json"}
             compiled_prompt = active_diffusion.compile_prompt(schema)
             compile_ms = (time.perf_counter() - t_compile) * 1000.0
+            total_cues = len(schema.signs) + len(schema.custom_cues)
             compile_step = {
                 "id": "compile",
                 "label": "Compile Prompt",
                 "status": "done",
-                "detail": f"Grounded {len(schema.signs)} signs ({len(compiled_prompt)} chars)",
+                "detail": f"Grounded {total_cues} {'cue' if total_cues == 1 else 'cues'} ({len(compiled_prompt)} chars)",
                 "duration_ms": round(compile_ms, 1),
                 "tokens": 0,
             }
@@ -549,11 +572,16 @@ class GenerationPipeline:
             map_ms = (time.perf_counter() - t_map) * 1000.0
             active_w = [k for k, v in mapped_params["blendshape_weights"].items() if v > 0]
             active_t = [k for k, v in mapped_params["material_tints"].items() if v > 0]
+            active_custom = list(mapped_params.get("custom_3d_effects") or [])
+            unsupported_custom = list(mapped_params.get("unsupported_custom_cues") or [])
+            tone_tag = schema.skin_tone.value if schema.skin_tone_specified else f"{schema.skin_tone.value} default"
+            custom_bits = f", {len(active_custom)} custom 3D" if active_custom else ""
+            unsup_bits = f" ({len(unsupported_custom)} 2D-only)" if unsupported_custom else ""
             map_step = {
                 "id": "map",
                 "label": "Map Parameters",
                 "status": "done",
-                "detail": f"{schema.skin_tone.value} • {len(active_w)} shapes, {len(active_t)} tints",
+                "detail": f"{tone_tag} • {len(active_w)} shapes, {len(active_t)} tints{custom_bits}{unsup_bits}",
                 "duration_ms": round(map_ms, 1),
                 "tokens": 0,
             }
@@ -604,7 +632,14 @@ class GenerationPipeline:
                     "parametric_overrides": dict(getattr(schema, "parametric_overrides", None) or {}),
                 }
             ]
-            if (missing or skin_mismatch) and settings.max_edit_loops > 0 and latest_render_res.error is None:
+            # Only trigger 3D nudges for cues that the 3D engine can actually control
+            unsupported_ids = {
+                c.get("id")
+                for c in (latest_render_res.metadata.get("parameters", {}).get("unsupported_custom_cues") or [])
+                if isinstance(c, dict)
+            }
+            nudgeable_missing = [m_id for m_id in missing if m_id not in unsupported_ids]
+            if (nudgeable_missing or skin_mismatch) and settings.max_edit_loops > 0 and latest_render_res.error is None:
                 for loop_idx in range(settings.max_edit_loops):
                     fixes_count += 1
                     preserved_path = image_path.with_name(f"{image_path.stem}_attempt{loop_idx + 1}.png")
@@ -612,8 +647,8 @@ class GenerationPipeline:
                         shutil.copy2(image_path, preserved_path)
                         attempt_history[-1]["image_file"] = preserved_path.name
                         attempt_history[-1]["image_url"] = _to_web_path(preserved_path)
-                    fix_reasons = list(missing) + (["skin_tone"] if skin_mismatch else [])
-                    nudge = _nudge_arm2_params(schema, missing, skin_mismatch, ver_report)
+                    fix_reasons = list(nudgeable_missing) + (["skin_tone"] if skin_mismatch else [])
+                    nudge = _nudge_arm2_params(schema, nudgeable_missing, skin_mismatch, ver_report)
                     yield {
                         "type": "step_update",
                         "arm": "arm2",
@@ -640,6 +675,7 @@ class GenerationPipeline:
                     ver_report = ver_report_2
                     recall = _compute_recall(schema, ver_report)
                     missing = list(ver_report.get("missing_signs") or [])
+                    nudgeable_missing = [m_id for m_id in missing if m_id not in unsupported_ids]
                     skin_mismatch = _has_skin_tone_mismatch(schema, ver_report)
                     attempt_history.append(
                         {
@@ -657,7 +693,7 @@ class GenerationPipeline:
                             "parametric_overrides": dict(getattr(schema, "parametric_overrides", None) or {}),
                         }
                     )
-                    if (not missing and not skin_mismatch) or render_retry.error is not None:
+                    if (not nudgeable_missing and not skin_mismatch) or render_retry.error is not None:
                         break
             render_res = latest_render_res
             glb_path_str = render_res.metadata.get("glb_path")
@@ -759,7 +795,7 @@ class GenerationPipeline:
             "ptosis": "drooping eyelid",
             "facial_droop": "facial droop",
             "rhinorrhea": "runny nose",
-            "epiphora": "watery eye",
+            "epiphora": "watery eyes",
         }
 
         def _join_plain(items: List[str]) -> str:
@@ -771,42 +807,128 @@ class GenerationPipeline:
                 return f"{items[0]} and {items[1]}"
             return ", ".join(items[:-1]) + f", and {items[-1]}"
 
+        def _format_sign(sign_obj) -> str:
+            base = plain_names.get(sign_obj.sign, sign_obj.sign.replace("_", " "))
+            lat = sign_obj.laterality.value if sign_obj.laterality else None
+            if lat in ("left", "right"):
+                if sign_obj.sign == "epiphora":
+                    base = "watery eye"
+                return f"{lat} {base}"
+            return base
+
+        def _format_cue(cue_obj) -> str:
+            desc = (cue_obj.description or cue_obj.id.replace("_", " ")).strip()
+            lat = cue_obj.laterality.value if cue_obj.laterality else None
+            if lat in ("left", "right") and lat not in desc.lower():
+                return f"{lat} {desc}"
+            return desc
+
+        cue_name_map = {c.id: _format_cue(c) for c in getattr(schema, "custom_cues", []) or []}
+
+        def _format_sign_ids(sign_ids: List[str]) -> str:
+            labels = [
+                plain_names.get(s, cue_name_map.get(s, str(s).replace("_", " ")))
+                for s in sign_ids
+                if s
+            ]
+            return _join_plain(labels)
+
+        def _format_seconds(val: float) -> str:
+            rounded = round(float(val), 1)
+            unit = "second" if abs(rounded - 1.0) < 0.05 else "seconds"
+            return f"{rounded:.1f} {unit}"
+
+        tracked_labels = [_format_sign(s) for s in schema.signs] + [
+            _format_cue(c) for c in getattr(schema, "custom_cues", []) or []
+        ]
+        tracked_phrase = _join_plain(tracked_labels)
+
+        unsupported_3d_list = []
+        if "arm2" in arms:
+            arm2_params = (arms["arm2"].get("render_metadata") or {}).get("parameters") or {}
+            unsupported_3d_list = [
+                str(c.get("description") or c.get("id", "")).strip()
+                for c in (arm2_params.get("unsupported_custom_cues") or [])
+                if isinstance(c, dict) and (c.get("description") or c.get("id"))
+            ]
+        unsupported_note = (
+            f" Note that {_join_plain(unsupported_3d_list)} cannot be sculpted on the 3D head mesh yet, so only the 2D image can show it."
+            if unsupported_3d_list
+            else ""
+        )
+
         if "arm1" in arms and "arm2" in arms:
             m1 = arms["arm1"]["metrics"]
             m2 = arms["arm2"]["metrics"]
-            diff = round(abs(m1["time_s"] - m2["time_s"]), 2)
-            faster = "The 3D model" if m2["time_s"] <= m1["time_s"] else "The image"
-            speed_note = "Both finished in roughly the same time." if diff < 0.2 else f"{faster} finished {diff}s faster."
+            v1 = arms["arm1"].get("verification") or {}
+            v2 = arms["arm2"].get("verification") or {}
+            diff = abs(float(m1["time_s"]) - float(m2["time_s"]))
+            faster = "the 3D model" if m2["time_s"] <= m1["time_s"] else "the 2D image"
+            speed_clause = (
+                "both finished in about the same time"
+                if diff < 0.2
+                else f"{faster} finished {_format_seconds(diff)} faster"
+            )
 
             p1 = bool(m1.get("accuracy_passed"))
             p2 = bool(m2.get("accuracy_passed"))
             fixes = int(m1.get("fixes_before_render") or 0)
             fix_phrase = f" even after {fixes} {'retry' if fixes == 1 else 'retries'}" if fixes else ""
+            missed1 = _format_sign_ids(list(v1.get("missing_signs") or []))
+            missed2 = _format_sign_ids(list(v2.get("missing_signs") or []))
 
-            if p1 and p2:
-                acc_note = "Both the image and the 3D model captured all requested symptoms."
+            if not tracked_labels:
+                if p1 and p2:
+                    lead = f"Both the 2D image and the 3D model rendered a clean baseline face with no extra symptoms, and {speed_clause}."
+                elif p2 and not p1:
+                    lead = f"The 3D model stayed clean with no extra symptoms, while the 2D image added unintended details, and {speed_clause}."
+                elif p1 and not p2:
+                    lead = f"The 2D image stayed clean with no extra symptoms, while the 3D model showed extra details, and {speed_clause}."
+                else:
+                    lead = f"Both outputs showed some unintended extra details on the baseline face, and {speed_clause}."
+            elif p1 and p2:
+                lead = f"Both the 2D image and the 3D model clearly showed {tracked_phrase}, and {speed_clause}."
             elif p2 and not p1:
-                acc_note = f"The 3D model accurately showed every requested symptom on the first try, while the image missed some features{fix_phrase}."
+                miss_detail = missed1 or "some symptoms"
+                lead = f"The 3D model showed {tracked_phrase} accurately on the first try, while the 2D image missed {miss_detail}{fix_phrase}. Overall, {speed_clause}."
             elif p1 and not p2:
-                acc_note = "The image showed every requested symptom, while the 3D model missed some details."
+                miss_detail = missed2 or "some details"
+                lead = f"The 2D image showed {tracked_phrase} accurately, while the 3D model missed {miss_detail}. Overall, {speed_clause}."
             else:
-                acc_note = f"Both outputs captured some of the requested details, though the image still missed features{fix_phrase}."
+                miss_detail = missed1 or "some details"
+                lead = f"Both outputs only captured part of the requested signs, and the 2D image still missed {miss_detail}{fix_phrase}. Overall, {speed_clause}."
 
             asym = [
-                plain_names.get(s.sign, s.sign.replace("_", " "))
+                _format_sign(s)
                 for s in schema.signs
                 if s.laterality and s.laterality.value in ("left", "right")
+            ] + [
+                _format_cue(c)
+                for c in getattr(schema, "custom_cues", []) or []
+                if c.laterality and c.laterality.value in ("left", "right") and c.category in {"swelling", "scar", "bleeding", "bruise", "rash"}
             ]
-            asym_note = (
-                f" One-sided symptoms like {_join_plain(asym)} are built directly into the 3D model's shape and surface, keeping their side consistent."
-                if asym
-                else ""
-            )
-            return f"{speed_note} {acc_note}{asym_note}"
+            if asym:
+                verb = "is" if len(asym) == 1 else "are"
+                asym_note = (
+                    f" Because {_join_plain(asym)} {verb} one-sided, the 3D model builds the placement "
+                    "directly into the face geometry so the side stays consistent."
+                )
+            else:
+                asym_note = ""
+            return f"{lead}{asym_note}{unsupported_note}"
 
         only_key, only_arm = next(iter(arms.items()))
         m = only_arm["metrics"]
-        label = "The image" if only_key == "arm1" else "The 3D model"
+        v = only_arm.get("verification") or {}
+        label = "The 2D image" if only_key == "arm1" else "The 3D model"
+        elapsed = _format_seconds(m["time_s"])
+        if not tracked_labels:
+            if m.get("accuracy_passed"):
+                return f"{label} finished in {elapsed} and rendered a clean baseline face."
+            return f"{label} finished in {elapsed}, though a few unintended details appeared on the face."
         if m.get("accuracy_passed"):
-            return f"{label} finished in {m['time_s']}s and captured all requested symptoms."
-        return f"{label} finished in {m['time_s']}s, though some requested symptoms were missing or placed on the wrong side."
+            return f"{label} finished in {elapsed} and clearly showed {tracked_phrase}.{unsupported_note}"
+        missed = _format_sign_ids(list(v.get("missing_signs") or []))
+        if missed:
+            return f"{label} finished in {elapsed}, though {missed} was missing or placed on the wrong side.{unsupported_note}"
+        return f"{label} finished in {elapsed}, though some requested symptoms were missing or placed on the wrong side.{unsupported_note}"

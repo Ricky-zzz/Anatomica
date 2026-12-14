@@ -52,6 +52,28 @@ class ClinicalSign(BaseModel):
     )
 
 
+class CustomCue(BaseModel):
+    id: str = Field(description="Normalized snake_case identifier, e.g. cheek_swelling, bleeding_vertical_scar")
+    description: str = Field(description="Concise plain visual description of the cue")
+    category: str = Field(
+        default="other",
+        description="Broad visual type: swelling, scar, bleeding, bruise, rash, or other",
+    )
+    region: str = Field(
+        default="face",
+        description="Facial region: cheek, under_eye, eye, forehead, nose, lips, chin, jaw, temple, neck, or face",
+    )
+    laterality: Optional[Laterality] = Field(
+        default=None,
+        description="Anatomical side if specified (left, right, bilateral)",
+    )
+    severity: Severity = Field(default=Severity.MODERATE, description="Severity grade")
+    orientation: Optional[str] = Field(
+        default=None,
+        description="Optional line orientation for scars or lacerations: vertical, horizontal, diagonal",
+    )
+
+
 class TraitSchema(BaseModel):
     sex: Sex = Field(default=Sex.FEMALE, description="Biological sex presentation")
     age: AgeGroup = Field(default=AgeGroup.ADULT, description="Apparent age group")
@@ -60,7 +82,19 @@ class TraitSchema(BaseModel):
         description="Exact numeric age in years when stated (e.g. 0.5 for 6-month-old, 78.0). Falls back to age-group defaults.",
     )
     skin_tone: MonkSkinTone = Field(default=MonkSkinTone.MONK_04, description="Monk Skin Tone Scale (1-10)")
-    signs: List[ClinicalSign] = Field(default_factory=list, description="List of present clinical facial signs")
+    skin_tone_specified: bool = Field(
+        default=False,
+        description="True only when the user explicitly mentioned a skin tone, complexion, ethnicity cue, or Monk tier.",
+    )
+    signs: List[ClinicalSign] = Field(default_factory=list, description="List of present standardized clinical facial signs")
+    custom_cues: List[CustomCue] = Field(
+        default_factory=list,
+        description="Additional visible facial cues described outside the 11 standardized signs.",
+    )
+    mentioned_conditions: List[str] = Field(
+        default_factory=list,
+        description="Diagnoses or clinical conditions mentioned in the prompt (e.g. high fever, Bell's palsy) to expand into visible signs.",
+    )
     parametric_overrides: Dict[str, Any] = Field(
         default_factory=dict,
         description="Continuous Arm-2 3D sliders and VLM retry nudges (sign_gains, skin_tone_shift, aging_boost, dimorphism_boost).",

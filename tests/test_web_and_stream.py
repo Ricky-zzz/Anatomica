@@ -374,3 +374,116 @@ def test_insights_clinical_metrics_and_per_sign_breakdown(tmp_path, monkeypatch)
     assert by_sign["facial_droop"]["arm2_recall_pct"] == 100.0
     assert by_sign["epiphora"]["arm1_recall_pct"] == 100.0
     assert by_sign["epiphora"]["arm2_recall_pct"] == 100.0
+
+
+def test_humanized_comparison_summary_and_notes():
+    from src.agents.verifier import _humanize_note
+    from src.schema.trait_schema import ClinicalSign, Laterality, Severity, TraitSchema
+
+    schema = TraitSchema(
+        signs=[
+            ClinicalSign(sign="epiphora", severity=Severity.MODERATE, region="eyes", laterality=Laterality.BILATERAL)
+        ]
+    )
+    summary = GenerationPipeline._build_comparison_summary(
+        schema,
+        {
+            "arm1": {"metrics": {"time_s": 28.43, "accuracy_passed": True, "fixes_before_render": 0}},
+            "arm2": {"metrics": {"time_s": 34.0, "accuracy_passed": True, "fixes_before_render": 0}},
+        },
+    )
+    assert "—" not in summary
+    assert "watery eyes" in summary
+    assert "5.6 seconds faster" in summary
+
+    cleaned = _humanize_note(
+        "Bilateral tearing is visible; age, sex, and skin tone match the schema — cheek swelling mentioned in raw input is absent."
+    )
+    assert "—" not in cleaned
+    assert ";" not in cleaned
+    assert "the requested profile" in cleaned
+    assert "your prompt" in cleaned
+
+    client = TestClient(web_app.app)
+    html_text = client.get("/").text
+    assert "Image VLM:" not in html_text
+    assert "3D VLM:" not in html_text
+    assert "clinical-note-list" in html_text
+    assert "openExploreArm('arm1')" in html_text
+    assert "openExploreArm('arm2')" in html_text
+    assert "explore-3d-stage" in html_text
+    assert "auto default" in html_text
+
+
+def test_custom_cues_mixed_conditions_and_unspecified_skin_tone(tmp_path, monkeypatch):
+    from src.pipeline.orchestrator import _has_skin_tone_mismatch
+    from src.renderers.diffusion import DiffusionRenderer
+
+    parser = ParserAgent(provider="offline")
+
+    # Case 1: Swollen left cheeks + teary eyes, no skin tone specified
+    s1 = parser.parse("young boy with swollen left cheeks and teary eyes")
+    assert s1.age.value == "child"
+    assert s1.sex.value == "male"
+    assert s1.skin_tone_specified is False
+    assert s1.skin_tone.value == settings.default_skin_tone
+    assert any(sg.sign == "epiphora" and (sg.laterality is None or sg.laterality.value == "bilateral") for sg in s1.signs)
+    assert any(c.category == "swelling" and c.region == "cheek" and c.laterality and c.laterality.value == "left" for c in s1.custom_cues)
+    assert _has_skin_tone_mismatch(s1, {"skin_tone_evaluated": "monk_8"}) is False
+
+    p1 = DiffusionRenderer(provider="offline").compile_prompt(s1)
+    assert "viewer's right side" in p1
+    assert "swollen" in p1.lower() or "cheek" in p1.lower()
+
+    # Case 2: Open-ended prompt completely outside the 11 signs
+    s2 = parser.parse("vertical scar under right eye bleeding with left cheeks puffy")
+    assert len(s2.custom_cues) == 2
+    scar_cue = next(c for c in s2.custom_cues if c.category == "bleeding")
+    swell_cue = next(c for c in s2.custom_cues if c.category == "swelling")
+    assert scar_cue.region == "under_eye"
+    assert scar_cue.laterality and scar_cue.laterality.value == "right"
+    assert scar_cue.orientation == "vertical"
+    assert swell_cue.region == "cheek"
+    assert swell_cue.laterality and swell_cue.laterality.value == "left"
+
+    p2 = DiffusionRenderer(provider="offline").compile_prompt(s2)
+    assert "viewer's left side" in p2
+    assert "viewer's right side" in p2
+
+    out_png = tmp_path / "scar_and_cheek.png"
+    res3d = ParametricRenderer().render(s2, out_png)
+    assert res3d.error is None
+    assert out_png.exists()
+    assert Path(res3d.metadata["glb_path"]).exists()
+    assert len(res3d.metadata["parameters"]["custom_3d_effects"]) == 2
+    assert res3d.metadata["parameters"]["unsupported_custom_cues"] == []
+
+    # Case 3: Mixed named condition ("high fever") + extra direct custom cue ("left cheeks puffy")
+    monkeypatch.setattr(settings, "arm1_dir", tmp_path / "arm1")
+    monkeypatch.setattr(settings, "arm2_dir", tmp_path / "arm2")
+    monkeypatch.setattr(settings, "runs_dir", tmp_path / "runs")
+    monkeypatch.setattr(settings, "logs_dir", tmp_path / "logs")
+    for sub in ("arm1", "arm2", "runs", "logs"):
+        (tmp_path / sub).mkdir()
+
+    pipeline = GenerationPipeline(offline=True)
+    events = list(
+        pipeline.execute_run_stream(
+            prompt="adult male with high fever and left cheeks puffy",
+            mode="compare",
+        )
+    )
+    final_run = [e["run"] for e in events if e["type"] == "run_complete"][0]
+    merged_sign_ids = {sg["sign"] for sg in final_run["schema"]["signs"]}
+    merged_cue_cats = {c["category"] for c in final_run["schema"]["custom_cues"]}
+    assert {"flushing", "diaphoresis", "glassy_eyes"}.issubset(merged_sign_ids)
+    assert "swelling" in merged_cue_cats
+    assert final_run["schema"]["skin_tone_specified"] is False
+    assert "—" not in final_run["summary_text"]
+
+    # Telemetry should not grade Monk fidelity when skin_tone_specified is False
+    from src.utils.run_store import compute_insights
+
+    insights = compute_insights()
+    assert insights["arm1"]["monk_match_pct"] is None
+    assert insights["arm2"]["monk_match_pct"] is None

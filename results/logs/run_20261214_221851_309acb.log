@@ -1,0 +1,117 @@
+=== ANATOMICA GENERATION LOG ===
+Run ID      : run_20261214_221851_309acb
+Timestamp   : 2026-12-14T22:19:38.184103
+Mode        : compare
+Category    : Asymmetric
+LLM/VLM     : gemini-4-hydrogen (temp=0.1)
+Prompt      : young boy with swollen left cheeks and teary eyes
+
+--- Extracted TraitSchema ---
+{
+  "sex": "male",
+  "age": "child",
+  "age_years": null,
+  "skin_tone": "monk_5",
+  "signs": [
+    {
+      "sign": "epiphora",
+      "severity": "moderate",
+      "region": "eyes",
+      "laterality": "bilateral"
+    }
+  ],
+  "parametric_overrides": {},
+  "source": "description",
+  "raw_input": "young boy with swollen left cheeks and teary eyes"
+}
+
+--- Shared Agent Traces ---
+[PARSE] provider=gemini model=gemini-4-hydrogen duration=15534.0ms tokens=3380 first_try=True
+  raw_response: {
+  "sex": "male",
+  "age": "child",
+  "age_years": null,
+  "skin_tone": "monk_5",
+  "signs": [
+    {
+      "sign": "epiphora",
+      "severity": "moderate",
+      "region": "eyes",
+      "laterality": "bilateral"
+    }
+  ]
+}
+[EXPAND] provider=skipped model=skipped duration=0.0ms tokens=0 first_try=True
+
+=== ARM1 (Diffusion Image) ===
+Status: success | Error: None
+Metrics: time=28.43s | tokens=5540 | recall=Passed (1/1) | fixes=0
+Diffusion: provider=gemini model=gemini-3.1-flash-lite-image mode=text_to_image
+Final Prompt: Frontal headshot portrait photograph of a child male patient with medium golden-tan to warm light-brown complexion (Fitzpatrick skin type IV), wearing a plain light-gray crew-neck t-shirt. Plain neutral off-white studio wall background, even soft lighting, centered head-and-shoulders view looking straight at camera. Visible clinical signs: moderate excessive watery tearing overflowing at the lower eyelid margins (bilateral). Realistic medical reference photography, plain civilian shirt only, no doctor coat, no medical equipment, no unrequested symptoms.
+  [Attempt 1] mode=text_to_image file=2026-12-14_221906_young-boy-with-swollen.png render_ms=4928.3 recall=Passed (1/1)
+    prompt: Frontal headshot portrait photograph of a child male patient with medium golden-tan to warm light-brown complexion (Fitzpatrick skin type IV), wearing a plain light-gray crew-neck t-shirt. Plain neutral off-white studio wall background, even soft lighting, centered head-and-shoulders view looking straight at camera. Visible clinical signs: moderate excessive watery tearing overflowing at the lower eyelid margins (bilateral). Realistic medical reference photography, plain civilian shirt only, no doctor coat, no medical equipment, no unrequested symptoms.
+    verify: present=['epiphora'] missing=[] extra=[] skin=monk_5 score=3
+    notes : Bilateral tearing is visible; age, sex, and skin tone match the schema.
+    raw   : {
+  "present_signs": [
+    "epiphora"
+  ],
+  "missing_signs": [],
+  "extra_signs": [],
+  "skin_tone_evaluated": "monk_5",
+  "plausibility_score_1_to_5": 3,
+  "notes": "Bilateral tearing is visible; age, sex, and skin tone match the schema."
+}
+
+=== ARM2 (Parametric 3D) ===
+Status: success | Error: None
+Metrics: time=34.0s | tokens=5464 | recall=Passed (1/1) | fixes=0
+3D Engine: FLAME 2023 Open (flame2023_Open.pkl, CPU) (flame_native=True)
+Parameters:
+{
+  "base_albedo_rgb": [
+    210,
+    156,
+    114
+  ],
+  "material_tints": {
+    "sclera_tint_yellow": 0.0,
+    "skin_tint_yellow": 0.0,
+    "lips_pallor_level": 0.0,
+    "lips_cyanosis_level": 0.0,
+    "cheeks_flush_red": 0.0,
+    "diaphoresis_level": 0.0,
+    "rhinorrhea_level": 0.0,
+    "glassy_eyes_level": 0.0,
+    "epiphora_left": 0.65,
+    "epiphora_right": 0.65
+  },
+  "blendshape_weights": {
+    "ptosis_left": 0.0,
+    "ptosis_right": 0.0,
+    "facial_droop_left": 0.0,
+    "facial_droop_right": 0.0,
+    "periorbital_edema": 0.0
+  },
+  "shape_identity_dim": 100,
+  "expression_dim": 50,
+  "demographic": {
+    "sex": "male",
+    "age": "child"
+  },
+  "age_years": 7.0,
+  "aging_boost": 1.0,
+  "dimorphism_boost": 1.0,
+  "skin_tone_shift": 0.0,
+  "sign_gains": {}
+}
+Verify: present=['epiphora'] missing=[] extra=[] skin=monk_4 score=3
+  notes : Bilateral tearing is visible, though stylized. Cheek swelling mentioned in raw input is absent.
+  raw   : {
+  "present_signs": ["epiphora"],
+  "missing_signs": [],
+  "extra_signs": [],
+  "skin_tone_evaluated": "monk_4",
+  "plausibility_score_1_to_5": 3,
+  "notes": "Bilateral tearing is visible, though stylized. Cheek swelling mentioned in raw input is absent."
+}

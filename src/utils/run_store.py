@@ -342,11 +342,16 @@ def compute_insights() -> Dict[str, Any]:
             if parse_trace.get("total_tokens") is not None:
                 parser_tokens.append(int(parse_trace.get("total_tokens") or 0))
 
-        expected_monk = _parse_monk_tier(schema.get("skin_tone"))
+        skin_tone_specified = schema.get("skin_tone_specified", True)
+        expected_monk = _parse_monk_tier(schema.get("skin_tone")) if skin_tone_specified else None
         expected_signs = [
             s.get("sign")
             for s in (schema.get("signs") or [])
             if isinstance(s, dict) and s.get("sign")
+        ] + [
+            c.get("id")
+            for c in (schema.get("custom_cues") or [])
+            if isinstance(c, dict) and c.get("id")
         ]
 
         arms = run.get("arms") or {}

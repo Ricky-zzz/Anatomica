@@ -191,10 +191,33 @@ class ParametricRenderer(BaseRenderer):
 
         age_years = self._resolve_age_years(schema)
 
+        supported_custom_categories = {"swelling", "scar", "bleeding", "bruise", "rash"}
+        custom_3d_effects: List[Dict[str, Any]] = []
+        unsupported_custom_cues: List[Dict[str, Any]] = []
+        for cue in getattr(schema, "custom_cues", []) or []:
+            cat = (cue.category or "other").strip().lower()
+            base_int = 0.45 if cue.severity.value == "mild" else (0.78 if cue.severity.value == "moderate" else 1.12)
+            eff_int = float(np.clip(base_int * _gain(cue.id), 0.15, 1.8))
+            entry = {
+                "id": cue.id,
+                "description": cue.description,
+                "category": cat,
+                "region": (cue.region or "face").strip().lower(),
+                "laterality": cue.laterality.value if cue.laterality else None,
+                "orientation": cue.orientation,
+                "intensity": eff_int,
+            }
+            if cat in supported_custom_categories:
+                custom_3d_effects.append(entry)
+            else:
+                unsupported_custom_cues.append(entry)
+
         return {
             "base_albedo_rgb": base_albedo,
             "material_tints": material_tints,
             "blendshape_weights": blendshape_weights,
+            "custom_3d_effects": custom_3d_effects,
+            "unsupported_custom_cues": unsupported_custom_cues,
             "shape_identity_dim": 100,
             "expression_dim": 50,
             "demographic": {"sex": schema.sex.value, "age": schema.age.value},
@@ -711,6 +734,363 @@ class ParametricRenderer(BaseRenderer):
                 self._color_mesh(drop, (186, 232, 255, 255))
                 scene.add_geometry(drop, node_name=f"epiphora_{side_name}_drop_{d_i}")
 
+    @staticmethod
+    def _resolve_flame_cue_anchors(
+        verts: np.ndarray,
+        masks: Dict[str, np.ndarray],
+        eyeball_l_idx: np.ndarray,
+        eyeball_r_idx: np.ndarray,
+        lips_idx: np.ndarray,
+        region: str,
+        laterality: Optional[str],
+    ) -> List[Tuple[float, float, float, float, float]]:
+        """
+        Return list of (cx, cy, rx, ry, side_sign) anchors in post-scale FLAME coordinates.
+        Convention: +X = patient left (viewer right), -X = patient right (viewer left).
+        """
+        eb_l = verts[eyeball_l_idx].mean(axis=0) if len(eyeball_l_idx) > 0 else np.array([0.22, 0.17, 0.20])
+        eb_r = verts[eyeball_r_idx].mean(axis=0) if len(eyeball_r_idx) > 0 else np.array([-0.22, 0.17, 0.20])
+        eye_y = 0.5 * (float(eb_l[1]) + float(eb_r[1]))
+        eye_x = 0.5 * (abs(float(eb_l[0])) + abs(float(eb_r[0])))
+        lip_y = float(verts[lips_idx, 1].mean()) if len(lips_idx) > 0 else -0.30
+
+        paired_regions = {"cheek", "under_eye", "eye", "jaw", "temple"}
+        if laterality == "left":
+            sides = [1.0]
+        elif laterality == "right":
+            sides = [-1.0]
+        elif laterality == "bilateral" or region in paired_regions:
+            sides = [1.0, -1.0]
+        else:
+            sides = [0.0]
+
+        anchors: List[Tuple[float, float, float, float, float]] = []
+        for s in sides:
+            if region == "cheek":
+                anchors.append((s * (eye_x + 0.12), 0.5 * (eye_y + lip_y) - 0.015, 0.175, 0.175, s))
+            elif region == "under_eye":
+                anchors.append((s * eye_x, eye_y - 0.145, 0.11, 0.08, s))
+            elif region == "eye":
+                anchors.append((s * eye_x, eye_y, 0.12, 0.09, s))
+            elif region == "jaw":
+                anchors.append((s * (eye_x + 0.13), lip_y - 0.06, 0.16, 0.16, s))
+            elif region == "temple":
+                anchors.append((s * (eye_x + 0.18), eye_y + 0.10, 0.12, 0.12, s))
+            elif region == "forehead":
+                cx = s * 0.16 if s != 0.0 else 0.0
+                anchors.append((cx, eye_y + 0.25, 0.18 if s == 0.0 else 0.13, 0.11, s))
+            elif region == "nose":
+                anchors.append((s * 0.04, 0.5 * (eye_y + lip_y) + 0.07, 0.08, 0.11, s))
+            elif region == "lips":
+                cx = s * 0.09 if s != 0.0 else 0.0
+                anchors.append((cx, lip_y, 0.13 if s == 0.0 else 0.09, 0.08, s))
+            elif region == "chin":
+                anchors.append((s * 0.06, lip_y - 0.20, 0.13, 0.11, s))
+            elif region == "neck":
+                anchors.append((s * 0.12, lip_y - 0.42, 0.16, 0.16, s))
+            else:  # general face
+                cx = s * 0.24 if s != 0.0 else 0.0
+                anchors.append((cx, 0.5 * (eye_y + lip_y), 0.20, 0.20, s))
+        return anchors
+
+    def _apply_flame_custom_cues_surface(
+        self,
+        verts: np.ndarray,
+        v_colors: np.ndarray,
+        masks: Dict[str, np.ndarray],
+        skin_mask: np.ndarray,
+        nose_protect: np.ndarray,
+        lips_idx: np.ndarray,
+        eyeball_l_idx: np.ndarray,
+        eyeball_r_idx: np.ndarray,
+        effects: List[Dict[str, Any]],
+        skin_rgb: np.ndarray,
+    ) -> None:
+        """Apply vertex displacements (swelling) and skin-color effects (bruise, rash, periwound) on FLAME."""
+        if not effects:
+            return
+
+        # Exclude eyeballs from all deformations; allow lips only for lip-targeted cues
+        no_eye_mask = np.ones(len(verts), dtype=bool)
+        for idx_arr in (eyeball_l_idx, eyeball_r_idx):
+            if len(idx_arr) > 0:
+                no_eye_mask[idx_arr] = False
+        lip_mask = np.zeros(len(verts), dtype=bool)
+        if len(lips_idx) > 0:
+            lip_mask[lips_idx] = True
+
+        for eff in effects:
+            cat = eff.get("category", "other")
+            region = eff.get("region", "face")
+            laterality = eff.get("laterality")
+            intensity = float(eff.get("intensity", 0.78))
+            anchors = self._resolve_flame_cue_anchors(
+                verts, masks, eyeball_l_idx, eyeball_r_idx, lips_idx, region, laterality
+            )
+
+            for cx, cy, rx, ry, side_sign in anchors:
+                # Strict side-isolation for unilateral cues so opposite side stays untouched
+                if side_sign > 0:
+                    side_gate = np.clip((verts[:, 0] - 0.02) / 0.08, 0.0, 1.0)
+                elif side_sign < 0:
+                    side_gate = np.clip((-verts[:, 0] - 0.02) / 0.08, 0.0, 1.0)
+                else:
+                    side_gate = np.ones(len(verts), dtype=np.float64)
+
+                front_gate = (verts[:, 2] > -0.26).astype(np.float64)
+                gauss = np.exp(-(((verts[:, 0] - cx) / rx) ** 2 + ((verts[:, 1] - cy) / ry) ** 2))
+
+                if cat == "swelling":
+                    allow_mask = no_eye_mask.astype(np.float64)
+                    if region == "lips":
+                        allow_mask = allow_mask * lip_mask.astype(np.float64)
+                    else:
+                        if len(lips_idx) > 0:
+                            lv = verts[lips_idx]
+                            lx_span = max(float(np.max(np.abs(lv[:, 0]))), 0.16)
+                            ly_mid = float(lv[:, 1].mean())
+                            ly_half = max(float(np.ptp(lv[:, 1]) * 0.5), 0.07)
+                            dx_lip = np.maximum(0.0, np.abs(verts[:, 0]) - (lx_span + 0.02))
+                            dy_lip = np.maximum(0.0, np.abs(verts[:, 1] - ly_mid) - (ly_half + 0.02))
+                            lip_dist = np.hypot(dx_lip, dy_lip)
+                            lip_fade = np.clip(lip_dist / 0.11, 0.0, 1.0)
+                            allow_mask = allow_mask * lip_fade
+                        if region not in ("nose",):
+                            allow_mask = allow_mask * nose_protect.astype(np.float64)
+                    puff_w = gauss * side_gate * front_gate * allow_mask
+                    if region in ("cheek", "jaw", "temple", "face") and side_sign != 0.0:
+                        verts[:, 0] += side_sign * 0.112 * intensity * puff_w
+                        verts[:, 2] += 0.098 * intensity * puff_w
+                        verts[:, 1] -= 0.014 * intensity * puff_w
+                    elif region == "lips":
+                        verts[:, 2] += 0.075 * intensity * puff_w
+                        verts[:, 1] += 0.015 * intensity * puff_w * np.sign(verts[:, 1] - cy)
+                    else:
+                        verts[:, 2] += 0.090 * intensity * puff_w
+                        if side_sign != 0.0:
+                            verts[:, 0] += side_sign * 0.050 * intensity * puff_w
+                    # Subtle taut warm blush so frontal lighting reads cheek/tissue swelling cleanly
+                    blush_alpha = np.clip(puff_w, 0.0, 1.0) * min(0.24 * intensity, 0.34) * skin_mask
+                    v_colors[:, :3] = (1.0 - blush_alpha[:, None]) * v_colors[:, :3] + blush_alpha[:, None] * np.array(
+                        [218.0, 108.0, 102.0]
+                    )
+
+                elif cat == "bruise":
+                    core = np.exp(-(((verts[:, 0] - cx) / (rx * 0.72)) ** 2 + ((verts[:, 1] - cy) / (ry * 0.72)) ** 2))
+                    halo = np.exp(-(((verts[:, 0] - cx) / (rx * 1.15)) ** 2 + ((verts[:, 1] - cy) / (ry * 1.15)) ** 2))
+                    h_alpha = np.clip(halo * side_gate * front_gate, 0.0, 1.0) * min(0.28 * intensity, 0.38) * skin_mask
+                    v_colors[:, :3] = (1.0 - h_alpha[:, None]) * v_colors[:, :3] + h_alpha[:, None] * np.array(
+                        [138.0, 126.0, 84.0]
+                    )
+                    c_alpha = np.clip(core * side_gate * front_gate, 0.0, 1.0) * min(0.62 * intensity, 0.75) * skin_mask
+                    v_colors[:, :3] = (1.0 - c_alpha[:, None]) * v_colors[:, :3] + c_alpha[:, None] * np.array(
+                        [86.0, 62.0, 118.0]
+                    )
+
+                elif cat == "rash":
+                    # Deterministic organic patchy pattern over the requested anatomical region
+                    patch = 0.55 + 0.45 * np.sin(verts[:, 0] * 48.0) * np.cos(verts[:, 1] * 52.0)
+                    r_alpha = (
+                        np.clip(gauss * patch * side_gate * front_gate, 0.0, 1.0)
+                        * min(0.58 * intensity, 0.72)
+                        * skin_mask
+                    )
+                    v_colors[:, :3] = (1.0 - r_alpha[:, None]) * v_colors[:, :3] + r_alpha[:, None] * np.array(
+                        [216.0, 72.0, 78.0]
+                    )
+
+                elif cat in ("bleeding", "scar"):
+                    # Soft localized periwound irritation around the scar/cut line
+                    peri = np.exp(-(((verts[:, 0] - cx) / (rx * 0.65)) ** 2 + ((verts[:, 1] - cy) / (ry * 1.05)) ** 2))
+                    tint_rgb = np.array([186.0, 62.0, 64.0]) if cat == "bleeding" else np.array([196.0, 128.0, 126.0])
+                    p_alpha = (
+                        np.clip(peri * side_gate * front_gate, 0.0, 1.0)
+                        * min((0.30 if cat == "bleeding" else 0.16) * intensity, 0.40)
+                        * skin_mask
+                    )
+                    v_colors[:, :3] = (1.0 - p_alpha[:, None]) * v_colors[:, :3] + p_alpha[:, None] * tint_rgb
+
+    @staticmethod
+    def _project_xy_to_flame_surface(front_verts: np.ndarray, px: float, py: float, z_offset: float = 0.008) -> np.ndarray:
+        """Interpolate smooth frontal Z surface height at (px, py) from nearest FLAME face vertices."""
+        d2 = (front_verts[:, 0] - px) ** 2 + (front_verts[:, 1] - py) ** 2
+        k = min(4, len(front_verts))
+        idx = np.argpartition(d2, k - 1)[:k]
+        weights = 1.0 / (np.sqrt(d2[idx]) + 1e-4)
+        weights /= weights.sum()
+        z_interp = float(np.dot(weights, front_verts[idx, 2]))
+        # Stay at least slightly proud of the single nearest vertex so no clipping occurs on curved cheeks
+        z_max_near = float(front_verts[idx[np.argmin(d2[idx])], 2])
+        z_pos = max(z_interp, z_max_near - 0.003) + z_offset
+        return np.array([px, py, z_pos], dtype=np.float64)
+
+    @staticmethod
+    def _create_surface_strip_mesh(
+        points: np.ndarray,
+        width_r: float = 0.010,
+        depth_r: float = 0.007,
+        n_ring: int = 10,
+    ) -> Any:
+        """Sweep a smooth tapered 3D tube along an arbitrary surface-projected polyline."""
+        import trimesh
+
+        n_pts = len(points)
+        ring_angles = np.linspace(0.0, 2.0 * np.pi, n_ring, endpoint=False)
+        tube_verts: List[List[float]] = []
+
+        for idx, pt in enumerate(points):
+            if idx == 0:
+                tangent = points[1] - points[0]
+            elif idx == n_pts - 1:
+                tangent = points[-1] - points[-2]
+            else:
+                tangent = points[idx + 1] - points[idx - 1]
+            tx, ty = float(tangent[0]), float(tangent[1])
+            norm = float(np.hypot(tx, ty))
+            if norm < 1e-6:
+                nx, ny = 1.0, 0.0
+            else:
+                nx, ny = -ty / norm, tx / norm
+
+            u = (2.0 * idx / max(n_pts - 1, 1)) - 1.0
+            taper = max(0.24, 1.0 - 0.76 * (u * u))
+            rw = width_r * taper
+            rd = depth_r * taper
+            for ang in ring_angles:
+                ca = float(np.cos(ang))
+                sa = float(np.sin(ang))
+                tube_verts.append([
+                    float(pt[0]) + nx * rw * ca,
+                    float(pt[1]) + ny * rw * ca,
+                    float(pt[2]) + rd * sa,
+                ])
+
+        tube_faces: List[List[int]] = []
+        for i in range(n_pts - 1):
+            for j in range(n_ring):
+                jn = (j + 1) % n_ring
+                a = i * n_ring + j
+                b = i * n_ring + jn
+                c = (i + 1) * n_ring + j
+                d = (i + 1) * n_ring + jn
+                tube_faces.append([a, c, d])
+                tube_faces.append([a, d, b])
+
+        start_c_idx = len(tube_verts)
+        tube_verts.append(points[0].tolist())
+        end_c_idx = len(tube_verts)
+        tube_verts.append(points[-1].tolist())
+        for j in range(n_ring):
+            jn = (j + 1) % n_ring
+            tube_faces.append([start_c_idx, jn, j])
+            base = (n_pts - 1) * n_ring
+            tube_faces.append([end_c_idx, base + j, base + jn])
+
+        return trimesh.Trimesh(vertices=np.array(tube_verts), faces=np.array(tube_faces), process=False)
+
+    def _add_flame_custom_cue_geometry(
+        self,
+        scene: Any,
+        verts: np.ndarray,
+        masks: Dict[str, np.ndarray],
+        eyeball_l_idx: np.ndarray,
+        eyeball_r_idx: np.ndarray,
+        lips_idx: np.ndarray,
+        effects: List[Dict[str, Any]],
+        skin_rgb: np.ndarray,
+    ) -> None:
+        """Add crisp surface-hugging 3D geometry for scars, lacerations, and active bleeding droplets."""
+        import trimesh
+
+        if not effects:
+            return
+
+        face_idx = masks.get("face", np.arange(len(verts), dtype=np.int64))
+        face_verts = verts[face_idx]
+        front_verts = face_verts[face_verts[:, 2] > 0.02]
+        if len(front_verts) < 8:
+            front_verts = face_verts
+
+        for eff_idx, eff in enumerate(effects):
+            cat = eff.get("category", "other")
+            if cat not in ("scar", "bleeding"):
+                continue
+
+            region = eff.get("region", "face")
+            laterality = eff.get("laterality")
+            intensity = float(eff.get("intensity", 0.78))
+            orientation = eff.get("orientation") or ("vertical" if region == "under_eye" else "diagonal")
+            anchors = self._resolve_flame_cue_anchors(
+                verts, masks, eyeball_l_idx, eyeball_r_idx, lips_idx, region, laterality
+            )
+
+            length = 0.165 * (0.82 + 0.25 * min(intensity, 1.3))
+            if region in ("forehead", "cheek"):
+                length *= 1.15
+            elif region in ("lips", "nose"):
+                length *= 0.75
+
+            for a_idx, (cx, cy, _rx, _ry, side_sign) in enumerate(anchors):
+                n_pts = 14
+                ts = np.linspace(-0.5, 0.5, n_pts)
+                pts = np.zeros((n_pts, 3), dtype=np.float64)
+                for i, t in enumerate(ts):
+                    if orientation == "horizontal":
+                        px = cx + t * length
+                        py = cy
+                    elif orientation == "diagonal":
+                        slope = side_sign if side_sign != 0.0 else 1.0
+                        px = cx + t * length * 0.65 * slope
+                        py = cy - t * length * 0.75
+                    else:  # vertical
+                        px = cx
+                        py = cy - t * length
+                    pts[i] = self._project_xy_to_flame_surface(front_verts, px, py, z_offset=0.010)
+
+                # Smooth Z gently while staying proud of the cheek/face surface
+                z_smooth = pts[:, 2].copy()
+                for i in range(n_pts):
+                    lo, hi = max(0, i - 1), min(n_pts, i + 2)
+                    z_smooth[i] = max(pts[i, 2], float(np.mean(pts[lo:hi, 2])))
+                pts[:, 2] = z_smooth
+
+                if cat == "bleeding":
+                    strip = self._create_surface_strip_mesh(
+                        pts,
+                        width_r=0.0105 * (0.88 + 0.18 * min(intensity, 1.3)),
+                        depth_r=0.008,
+                    )
+                    self._color_mesh(strip, (142, 16, 22, 255))
+                    scene.add_geometry(strip, node_name=f"custom_bleeding_{eff_idx}_{a_idx}")
+
+                    # Add glossy crimson blood droplets trickling down from the lower half of the wound
+                    bottom_pt = pts[-1]
+                    mid_pt = pts[int(n_pts * 0.65)]
+                    drop_specs = [
+                        (mid_pt[0] + 0.006 * (side_sign or 1.0), mid_pt[1] - 0.022, 0.012),
+                        (bottom_pt[0], bottom_pt[1] - 0.024, 0.014),
+                        (bottom_pt[0] - 0.004 * (side_sign or 1.0), bottom_pt[1] - 0.078, 0.013),
+                    ]
+                    drop_count = 3 if intensity >= 0.6 else 2
+                    for d_i, (dx, dy, rad) in enumerate(drop_specs[:drop_count]):
+                        d_pos = self._project_xy_to_flame_surface(front_verts, dx, dy, z_offset=0.011)
+                        drop = trimesh.creation.icosphere(subdivisions=2, radius=rad)
+                        drop.apply_scale([0.75, 1.48, 0.72])
+                        drop.apply_translation(d_pos)
+                        self._color_mesh(drop, (168, 18, 24, 255))
+                        scene.add_geometry(drop, node_name=f"custom_blood_drop_{eff_idx}_{a_idx}_{d_i}")
+                else:
+                    # Non-bleeding scar: contrast subtly against base skin tone so it reads on all Monk 1-10 tones
+                    luma = float(0.299 * skin_rgb[0] + 0.587 * skin_rgb[1] + 0.114 * skin_rgb[2])
+                    scar_rgb = (188, 122, 120, 255) if luma > 130.0 else (152, 108, 96, 255)
+                    strip = self._create_surface_strip_mesh(
+                        pts,
+                        width_r=0.0095 * (0.88 + 0.18 * min(intensity, 1.3)),
+                        depth_r=0.0065,
+                    )
+                    self._color_mesh(strip, scar_rgb)
+                    scene.add_geometry(strip, node_name=f"custom_scar_{eff_idx}_{a_idx}")
+
     def _apply_dimorphic_sculpt(
         self,
         verts: np.ndarray,
@@ -1127,10 +1507,36 @@ class ParametricRenderer(BaseRenderer):
             tints,
         )
 
+        # Open-ended custom clinical cues (regional swelling, bruising, rash, periwound blush)
+        self._apply_flame_custom_cues_surface(
+            verts,
+            v_colors,
+            masks,
+            skin_mask,
+            nose_protect,
+            lips_idx,
+            eyeball_l_idx,
+            eyeball_r_idx,
+            params.get("custom_3d_effects") or [],
+            skin_rgb,
+        )
+
         capped_verts, capped_faces, capped_colors = self._cap_neck_boundary(verts, faces, v_colors, skin_rgb)
         mesh = trimesh.Trimesh(vertices=capped_verts, faces=capped_faces, process=False)
         mesh.visual.vertex_colors = np.clip(capped_colors, 0, 255).astype(np.uint8)
         scene.add_geometry(mesh, node_name="flame_head")
+
+        # Surface-hugging 3D geometry for custom cues (scars, bleeding lacerations & droplets)
+        self._add_flame_custom_cue_geometry(
+            scene,
+            verts,
+            masks,
+            eyeball_l_idx,
+            eyeball_r_idx,
+            lips_idx,
+            params.get("custom_3d_effects") or [],
+            skin_rgb,
+        )
 
         for hair_name, hair_part in self._build_flame_hair(verts, faces, masks, schema, age_years=age_years):
             scene.add_geometry(hair_part, node_name=hair_name)

@@ -297,6 +297,44 @@ a:hover {
   color: var(--gray-800);
 }
 
+.clinical-notes-body {
+  display: flex;
+  flex-direction: column;
+  gap: 0.65rem;
+}
+
+.clinical-note-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+}
+
+.clinical-note-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.35rem 0.65rem;
+  font-size: 0.9375rem;
+  line-height: 1.6;
+  color: var(--gray-700);
+}
+
+.clinical-note-label {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 500;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--ink);
+  flex-shrink: 0;
+}
+
+.clinical-note-copy {
+  font-family: var(--font-serif);
+  font-size: 0.98rem;
+  color: var(--gray-700);
+}
+
 .subtitle {
   margin: 0;
   font-size: 13.5px;
@@ -1280,6 +1318,21 @@ button.pill:hover {
   cursor: grab;
 }
 
+.viewer-canvas--full {
+  width: 100%;
+  height: 100%;
+  border-radius: 0;
+}
+
+.viewer-btn--icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0.2rem 0.36rem;
+  min-width: 24px;
+  min-height: 22px;
+}
+
 .viewer-canvas:active {
   cursor: grabbing;
 }
@@ -1510,6 +1563,105 @@ button.pill:hover {
   box-shadow: var(--shadow-modal);
   background: var(--bg);
   animation: modalIn var(--dur-micro) var(--ease-out);
+}
+
+/* Fullscreen-Style Exploration Modal (2D Image + Interactive 3D Model) */
+.explore-panel {
+  width: min(94vw, 1280px);
+  height: min(90vh, 860px);
+  background: var(--bg);
+  border: 1px solid var(--gray-200);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-modal);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  animation: modalIn var(--dur-micro) var(--ease-out);
+}
+
+.explore-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0.85rem 1.15rem;
+  border-bottom: 1px solid var(--gray-200);
+  background: var(--bg);
+  flex-shrink: 0;
+}
+
+.explore-title-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+}
+
+.explore-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem;
+}
+
+.explore-stage {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  width: 100%;
+  background: var(--gray-50);
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.explore-img-viewport {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  cursor: zoom-in;
+  user-select: none;
+  padding: 1rem;
+}
+
+.explore-img-viewport.is-zoomed {
+  cursor: grab;
+}
+
+.explore-img-viewport.is-dragging {
+  cursor: grabbing;
+}
+
+.explore-img {
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: contain;
+  border-radius: var(--radius-sm);
+  transform-origin: center center;
+  transition: transform 120ms var(--ease-out);
+  will-change: transform;
+  pointer-events: none;
+}
+
+.explore-img-viewport.is-dragging .explore-img {
+  transition: none;
+}
+
+.explore-3d-stage {
+  width: 100%;
+  height: 100%;
+}
+
+.explore-status-msg {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--gray-500);
+  text-align: center;
+  padding: 1.5rem;
 }
 
 /* Alert / Notice Strip */
