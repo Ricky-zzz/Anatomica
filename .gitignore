@@ -23,9 +23,11 @@ assets/flame/*.obj
 results/arm1/*
 results/arm2/*
 results/runs/*
+results/logs/*
 !results/arm1/.gitkeep
 !results/arm2/.gitkeep
 !results/runs/.gitkeep
+!results/logs/.gitkeep
 !assets/flame/.gitkeep
 
 # IDE / OS
