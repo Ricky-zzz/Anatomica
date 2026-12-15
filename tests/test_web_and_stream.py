@@ -487,3 +487,69 @@ def test_custom_cues_mixed_conditions_and_unspecified_skin_tone(tmp_path, monkey
     insights = compute_insights()
     assert insights["arm1"]["monk_match_pct"] is None
     assert insights["arm2"]["monk_match_pct"] is None
+
+
+def test_stop_individual_arms_and_ui_cleanup(tmp_path, monkeypatch):
+    import threading
+
+    monkeypatch.setattr(settings, "arm1_dir", tmp_path / "arm1")
+    monkeypatch.setattr(settings, "arm2_dir", tmp_path / "arm2")
+    monkeypatch.setattr(settings, "runs_dir", tmp_path / "runs")
+    monkeypatch.setattr(settings, "logs_dir", tmp_path / "logs")
+    for sub in ("arm1", "arm2", "runs", "logs"):
+        (tmp_path / sub).mkdir()
+
+    pipeline = GenerationPipeline(offline=True)
+
+    # Stop Arm 1 only: Arm 1 emits arm_stopped, Arm 2 still completes
+    cancel_arm1 = {"arm1": threading.Event(), "arm2": threading.Event()}
+    cancel_arm1["arm1"].set()
+    events_1 = list(
+        pipeline.execute_run_stream(
+            prompt="adult female with right facial droop, monk_4",
+            mode="compare",
+            cancel_events=cancel_arm1,
+        )
+    )
+    assert any(e["type"] == "arm_stopped" and e["arm"] == "arm1" for e in events_1)
+    assert any(e["type"] == "arm_complete" and e["arm"] == "arm2" for e in events_1)
+    run_1 = [e["run"] for e in events_1 if e["type"] == "run_complete"][0]
+    assert "arm1" not in run_1["arms"]
+    assert "arm2" in run_1["arms"]
+
+    # Stop both arms: emits arm_stopped for both and run_stopped
+    cancel_both = {"arm1": threading.Event(), "arm2": threading.Event()}
+    cancel_both["arm1"].set()
+    cancel_both["arm2"].set()
+    events_both = list(
+        pipeline.execute_run_stream(
+            prompt="adult male with jaundice, monk_5",
+            mode="compare",
+            cancel_events=cancel_both,
+        )
+    )
+    assert any(e["type"] == "arm_stopped" and e["arm"] == "arm1" for e in events_both)
+    assert any(e["type"] == "arm_stopped" and e["arm"] == "arm2" for e in events_both)
+    assert any(e["type"] == "run_stopped" for e in events_both)
+    assert not any(e["type"] == "run_complete" for e in events_both)
+
+    # Endpoint & HTML checks
+    client = TestClient(web_app.app)
+    ev = web_app._register_run_cancels("run_test_stop")
+    try:
+        resp = client.post("/api/runs/run_test_stop/stop", json={"arm": "arm2"})
+        assert resp.status_code == 200
+        assert resp.json()["stopped"] is True
+        assert ev["arm2"].is_set() is True
+        assert ev["arm1"].is_set() is False
+    finally:
+        web_app._unregister_run_cancels("run_test_stop")
+
+    assert client.post("/api/runs/run_test_stop/stop", json={"arm": "invalid"}).status_code == 400
+
+    html = client.get("/").text
+    assert 'id="header-status"' not in html
+    assert "01 — prompt" not in html
+    assert "02 — recent cases" not in html
+    assert "stopArm(" in html
+    assert "arm-stop-" in html

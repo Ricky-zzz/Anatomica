@@ -25,12 +25,12 @@ DEFAULT_OPENCODE_MODELS: List[Dict[str, Any]] = [
 ]
 
 DEFAULT_GEMINI_MODELS: List[Dict[str, Any]] = [
+    {"id": "gemini-3.5-flash-lite", "label": "Gemini 3.5 Flash Lite", "vision": True, "tier": "fast", "api_type": "gemini"},
+    {"id": "gemini-3.8-flash", "label": "Gemini 3.8 Flash", "vision": True, "tier": "fast", "api_type": "gemini"},
+    {"id": "gemini-2.5-flash", "label": "Gemini 2.5 Flash", "vision": True, "tier": "fast", "api_type": "gemini"},
     {"id": "gemini-4-hydrogen", "label": "Gemini 4 Hydrogen", "vision": True, "tier": "fast", "api_type": "gemini"},
     {"id": "gemini-4-neon", "label": "Gemini 4 Neon", "vision": True, "tier": "pro", "api_type": "gemini"},
     {"id": "gemini-4-carbon", "label": "Gemini 4 Carbon", "vision": True, "tier": "pro", "api_type": "gemini"},
-    {"id": "gemini-3.8-flash", "label": "Gemini 3.8 Flash", "vision": True, "tier": "fast", "api_type": "gemini"},
-    {"id": "gemini-3.5-flash-lite", "label": "Gemini 3.5 Flash-Lite", "vision": True, "tier": "fast", "api_type": "gemini"},
-    {"id": "gemini-2.5-flash", "label": "Gemini 2.5 Flash", "vision": True, "tier": "fast", "api_type": "gemini"},
 ]
 
 _OPENCODE_MODEL_CACHE: Dict[str, Dict[str, Any]] = {}
@@ -260,8 +260,12 @@ def get_available_llm_models() -> List[Dict[str, Any]]:
     if provider == "gemini":
         models = fetch_gemini_models()
         configured = (settings.gemini_model or "").strip()
-        if configured and not any(m["id"] == configured for m in models):
-            models.insert(0, {"id": configured, "label": configured, "vision": True, "tier": "custom", "api_type": "gemini"})
+        if configured:
+            idx = next((i for i, m in enumerate(models) if m["id"] == configured), None)
+            if idx is None:
+                models.insert(0, {"id": configured, "label": configured, "vision": True, "tier": "custom", "api_type": "gemini"})
+            elif idx > 0:
+                models.insert(0, models.pop(idx))
         return models
     return fetch_opencode_models()
 
@@ -271,6 +275,73 @@ def _resolve_gemini_model(model_override: Optional[str]) -> str:
     if model_override and model_override.strip().lower().startswith(("gemini-", "gemma-")):
         return model_override.strip()
     return settings.gemini_model
+
+
+GEMINI_FALLBACK_CHAIN: Tuple[str, ...] = (
+    "gemini-3.8-flash",
+    "gemini-2.5-flash",
+    "gemini-3.5-flash-lite",
+)
+
+
+def _is_transient_gemini_error(exc: Exception) -> bool:
+    """Return True when Gemini returns a transient overload/rate-limit/availability error."""
+    msg = str(exc).lower()
+    return any(
+        tok in msg
+        for tok in (
+            "503",
+            "429",
+            "500",
+            "unavailable",
+            "overloaded",
+            "high demand",
+            "resource_exhausted",
+            "deadline_exceeded",
+            "timed out",
+        )
+    )
+
+
+def _gemini_generate_with_fallback(
+    client: Any,
+    model_id: str,
+    contents: Any,
+    base_config: Dict[str, Any],
+    temperature: Optional[float] = None,
+) -> Tuple[Any, str]:
+    """Call Gemini generate_content with automatic fallback to fast stable models on transient 503/429."""
+    candidates: List[str] = [model_id]
+    for fb in GEMINI_FALLBACK_CHAIN:
+        if fb.lower() != model_id.lower() and fb not in candidates:
+            candidates.append(fb)
+
+    last_exc: Optional[Exception] = None
+    for idx, candidate in enumerate(candidates):
+        cfg = dict(base_config)
+        if temperature is not None and _supports_temperature(candidate):
+            cfg["temperature"] = temperature
+        else:
+            cfg.pop("temperature", None)
+        try:
+            response = client.models.generate_content(
+                model=candidate,
+                contents=contents,
+                config=cfg,
+            )
+            if idx > 0:
+                logger.info(f"Gemini fallback succeeded using {candidate} (primary {model_id} unavailable).")
+            return response, candidate
+        except Exception as exc:
+            last_exc = exc
+            if _is_transient_gemini_error(exc) and idx + 1 < len(candidates):
+                logger.warning(
+                    f"Gemini model {candidate} transiently unavailable ({exc}); falling back to {candidates[idx + 1]}."
+                )
+                continue
+            raise
+    assert last_exc is not None
+    raise last_exc
 
 
 def _call_opencode_google_generate_content(
@@ -405,15 +476,15 @@ def generate_json_text_with_meta(
         config: Dict[str, Any] = {
             "response_mime_type": "application/json",
         }
-        if _supports_temperature(model_id):
-            config["temperature"] = temp
         if system_instruction:
             config["system_instruction"] = system_instruction
 
-        response = client.models.generate_content(
-            model=model_id,
+        response, used_model = _gemini_generate_with_fallback(
+            client=client,
+            model_id=model_id,
             contents=prompt,
-            config=config,
+            base_config=config,
+            temperature=temp,
         )
         parsed, first_try = parse_json_with_meta(response.text)
         meta = getattr(response, "usage_metadata", None)
@@ -427,7 +498,7 @@ def generate_json_text_with_meta(
             completion_tokens=c_tok,
             total_tokens=t_tok,
             schema_first_try=first_try,
-            model=model_id,
+            model=used_model,
             provider="gemini",
             raw_text=(response.text or "")[:4000],
         )
@@ -548,12 +619,12 @@ def generate_json_vision_with_meta(
         client = genai.Client(api_key=key)
         image_part = types.Part.from_bytes(data=png_bytes, mime_type="image/png")
         vlm_config: Dict[str, Any] = {"response_mime_type": "application/json"}
-        if _supports_temperature(model_id):
-            vlm_config["temperature"] = temp
-        response = client.models.generate_content(
-            model=model_id,
+        response, used_model = _gemini_generate_with_fallback(
+            client=client,
+            model_id=model_id,
             contents=[image_part, prompt],
-            config=vlm_config,
+            base_config=vlm_config,
+            temperature=temp,
         )
         parsed, first_try = parse_json_with_meta(response.text)
         meta = getattr(response, "usage_metadata", None)
@@ -567,7 +638,7 @@ def generate_json_vision_with_meta(
             completion_tokens=c_tok,
             total_tokens=t_tok,
             schema_first_try=first_try,
-            model=model_id,
+            model=used_model,
             provider="gemini",
             raw_text=(response.text or "")[:4000],
         )

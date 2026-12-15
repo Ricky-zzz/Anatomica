@@ -1,6 +1,9 @@
+from datetime import datetime
 import json
 from pathlib import Path
-from typing import Optional
+import threading
+from typing import Dict, Optional
+import uuid
 from fastapi import FastAPI, HTTPException, Query
 from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
@@ -50,6 +53,25 @@ VENDOR_DIR = WEB_DIR / "vendor"
 if VENDOR_DIR.exists():
     app.mount("/vendor", StaticFiles(directory=str(VENDOR_DIR)), name="vendor")
 
+_ACTIVE_RUNS_LOCK = threading.Lock()
+_ACTIVE_RUN_CANCELS: Dict[str, Dict[str, threading.Event]] = {}
+
+
+def _new_run_id() -> str:
+    return f"run_{datetime.now().strftime('%Y%m%d_%H%M%S')}_{uuid.uuid4().hex[:6]}"
+
+
+def _register_run_cancels(run_id: str) -> Dict[str, threading.Event]:
+    events = {"arm1": threading.Event(), "arm2": threading.Event()}
+    with _ACTIVE_RUNS_LOCK:
+        _ACTIVE_RUN_CANCELS[run_id] = events
+    return events
+
+
+def _unregister_run_cancels(run_id: str) -> None:
+    with _ACTIVE_RUNS_LOCK:
+        _ACTIVE_RUN_CANCELS.pop(run_id, None)
+
 
 class RunRequest(BaseModel):
     prompt: str = Field(min_length=1, max_length=2000)
@@ -67,10 +89,17 @@ class RefineRequest(BaseModel):
     temperature: Optional[float] = Field(default=None, ge=0.0, le=1.5)
 
 
+class StopArmRequest(BaseModel):
+    arm: str = Field(default="all")
+
+
 @app.get("/", response_class=HTMLResponse)
 def index():
     html_path = WEB_DIR / "index.html"
-    return HTMLResponse(html_path.read_text(encoding="utf-8"))
+    return HTMLResponse(
+        html_path.read_text(encoding="utf-8"),
+        headers={"Cache-Control": "no-cache"},
+    )
 
 
 @app.get("/styles.css")
@@ -78,7 +107,11 @@ def styles():
     css_path = WEB_DIR / "styles.css"
     if not css_path.exists():
         raise HTTPException(status_code=404, detail="Stylesheet not found")
-    return FileResponse(css_path, media_type="text/css")
+    return FileResponse(
+        css_path,
+        media_type="text/css",
+        headers={"Cache-Control": "no-cache"},
+    )
 
 
 @app.get("/api/config")
@@ -114,18 +147,41 @@ def get_config():
 @app.post("/api/runs/stream")
 def stream_run(req: RunRequest):
     pipeline = GenerationPipeline()
+    run_id = _new_run_id()
+    cancel_events = _register_run_cancels(run_id)
 
     def event_stream():
-        for event in pipeline.execute_run_stream(
-            prompt=req.prompt.strip(),
-            mode=req.mode,
-            model_override=req.model,
-            temperature=req.temperature,
-            image_model_override=req.image_model,
-        ):
-            yield f"data: {json.dumps(event, default=str)}\n\n"
+        try:
+            for event in pipeline.execute_run_stream(
+                prompt=req.prompt.strip(),
+                mode=req.mode,
+                model_override=req.model,
+                temperature=req.temperature,
+                image_model_override=req.image_model,
+                run_id=run_id,
+                cancel_events=cancel_events,
+            ):
+                yield f"data: {json.dumps(event, default=str)}\n\n"
+        finally:
+            _unregister_run_cancels(run_id)
 
     return StreamingResponse(event_stream(), media_type="text/event-stream")
+
+
+@app.post("/api/runs/{run_id}/stop")
+def stop_run_arm(run_id: str, req: StopArmRequest):
+    arm = (req.arm or "all").strip().lower()
+    if arm not in ("arm1", "arm2", "all"):
+        raise HTTPException(status_code=400, detail="Invalid arm; expected arm1, arm2, or all")
+    with _ACTIVE_RUNS_LOCK:
+        events = _ACTIVE_RUN_CANCELS.get(run_id)
+    if not events:
+        return {"run_id": run_id, "arm": arm, "stopped": False, "detail": "Run is not active"}
+    targets = ["arm1", "arm2"] if arm == "all" else [arm]
+    for target in targets:
+        if target in events:
+            events[target].set()
+    return {"run_id": run_id, "arm": arm, "stopped": True}
 
 
 @app.post("/api/runs/{run_id}/refine/stream")
@@ -140,18 +196,25 @@ def refine_run(run_id: str, req: RefineRequest):
     model = req.model or prior.get("model")
     prior_img_model = (prior.get("arms", {}).get("arm1") or {}).get("render_metadata", {}).get("model")
     image_model = req.image_model or prior_img_model
+    new_run_id = _new_run_id()
+    cancel_events = _register_run_cancels(new_run_id)
 
     def event_stream():
-        for event in pipeline.execute_run_stream(
-            prompt=f"{prior.get('prompt', '')} -> {req.instruction.strip()}",
-            mode=mode,
-            model_override=model,
-            temperature=req.temperature if req.temperature is not None else prior.get("temperature"),
-            base_schema=prior_schema,
-            followup_instruction=req.instruction.strip(),
-            image_model_override=image_model,
-        ):
-            yield f"data: {json.dumps(event, default=str)}\n\n"
+        try:
+            for event in pipeline.execute_run_stream(
+                prompt=f"{prior.get('prompt', '')} -> {req.instruction.strip()}",
+                mode=mode,
+                model_override=model,
+                temperature=req.temperature if req.temperature is not None else prior.get("temperature"),
+                base_schema=prior_schema,
+                followup_instruction=req.instruction.strip(),
+                image_model_override=image_model,
+                run_id=new_run_id,
+                cancel_events=cancel_events,
+            ):
+                yield f"data: {json.dumps(event, default=str)}\n\n"
+        finally:
+            _unregister_run_cancels(new_run_id)
 
     return StreamingResponse(event_stream(), media_type="text/event-stream")
 

@@ -34,9 +34,9 @@ class Settings(BaseSettings):
 
     # Optional Google AI Studio (LLM, VLM, and Arm 1 Image via Gemini / Nano Banana)
     gemini_api_key: str = Field(default="", validation_alias="GEMINI_API_KEY")
-    gemini_model: str = Field(default="gemini-4-hydrogen", validation_alias="GEMINI_MODEL")
+    gemini_model: str = Field(default="gemini-3.5-flash-lite", validation_alias="GEMINI_MODEL")
     gemini_image_model: str = Field(default="gemini-3.1-flash-lite-image", validation_alias="GEMINI_IMAGE_MODEL")
-    gemini_image_size: str = Field(default="0.5K", validation_alias="GEMINI_IMAGE_SIZE")
+    gemini_image_size: str = Field(default="1K", validation_alias="GEMINI_IMAGE_SIZE")
 
     # Cloudflare Workers AI Free Tier (Arm 1 Diffusion: FLUX.1 Schnell / SDXL)
     cloudflare_account_id: str = Field(default="", validation_alias="CLOUDFLARE_ACCOUNT_ID")

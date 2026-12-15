@@ -3,11 +3,11 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>anatomica — patient visualization</title>
+  <title>anatomica - patient visualization</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500;600&family=Source+Serif+4:ital,opsz,wght@0,8..60,400;0,8..60,600;1,8..60,400&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/styles.css" />
+  <link rel="stylesheet" href="/styles.css?v=2" />
   <script>
     (function () {
       try {
@@ -139,10 +139,6 @@
       <!-- Desktop Sticky Header -->
       <header class="workspace-header">
         <div id="breadcrumb" class="breadcrumb-text">new patient visualization</div>
-        <div id="header-status" class="status-indicator">
-          <span class="status-dot" id="header-status-dot"></span>
-          <span id="header-status-label">ready</span>
-        </div>
       </header>
 
       <!-- Scrollable Content -->
@@ -158,10 +154,10 @@
             </p>
           </div>
 
-          <!-- 01 — Prompt -->
+          <!-- Prompt -->
           <div class="composer-section reveal reveal-2">
             <div class="section-head">
-              <h2 class="section-label">01 — prompt</h2>
+              <h2 class="section-label">prompt</h2>
               <span class="micro-label">enter to run · shift+enter newline</span>
             </div>
 
@@ -201,10 +197,10 @@
             </div>
           </div>
 
-          <!-- 02 — Recent Generations or Test Cases -->
+          <!-- Recent Generations or Test Cases -->
           <div class="reveal reveal-3">
             <div class="section-head">
-              <h2 id="composer-cards-label" class="section-label">02 — test cases</h2>
+              <h2 id="composer-cards-label" class="section-label">test cases</h2>
               <button id="composer-clear-btn" type="button" onclick="confirmClearAll()" class="btn-link hidden">
                 clear all
               </button>
@@ -222,19 +218,19 @@
             <div id="schema-badges" style="display:flex;flex-wrap:wrap;gap:0.4rem;padding-top:0.25rem;"></div>
           </div>
 
-          <!-- 01 — Side-by-Side Execution Columns -->
+          <!-- Side-by-Side Execution Columns -->
           <div class="reveal reveal-2">
             <div class="section-head">
-              <h2 class="section-label">01 — outputs</h2>
-              <span class="micro-label">arm 1 (diffusion 2d) vs arm 2 (parametric 3d)</span>
+              <h2 class="section-label">outputs</h2>
+              <span class="micro-label">diffusion 2d vs parametric 3d</span>
             </div>
             <div id="arms-grid" class="grid-2"></div>
           </div>
 
-          <!-- 02 — Comparison Metrics Card -->
+          <!-- Comparison Metrics Card -->
           <article id="comparison-card" class="hidden reveal reveal-3">
             <div class="section-head">
-              <h2 class="section-label">02 — evaluation</h2>
+              <h2 class="section-label">evaluation</h2>
               <span class="micro-label">vlm clinical audit</span>
             </div>
 
@@ -244,8 +240,8 @@
                   <thead>
                     <tr>
                       <th>metric</th>
-                      <th id="th-arm1">image (arm 1)</th>
-                      <th id="th-arm2">3d model (arm 2)</th>
+                      <th id="th-arm1">image</th>
+                      <th id="th-arm2">3d model</th>
                     </tr>
                   </thead>
                   <tbody id="metrics-tbody"></tbody>
@@ -282,7 +278,7 @@
 
           <div class="reveal reveal-2">
             <div class="section-head">
-              <h2 class="section-label">01 — saved cases</h2>
+              <h2 class="section-label">saved cases</h2>
               <span id="library-count-label" class="micro-label">0 cases</span>
             </div>
             <div id="library-grid" class="grid-3"></div>
@@ -295,7 +291,7 @@
             <div class="tight-stack">
               <span class="micro-label">benchmarking &amp; diagnostics</span>
               <h1 class="page-title">telemetry</h1>
-              <p class="subtitle">Arm 1 (Diffusion 2D) vs Arm 2 (Parametric 3D) clinical fidelity, Monk skin tone accuracy, and latency.</p>
+              <p class="subtitle">Image vs 3D Model clinical fidelity, Monk skin tone accuracy, and latency.</p>
             </div>
             <div style="display:flex;align-items:center;flex-wrap:wrap;gap:0.5rem;">
               <span id="insights-count-pill" class="pill pill--inverted">0 runs</span>
@@ -304,19 +300,19 @@
             </div>
           </div>
 
-          <!-- 01 — Headline KPI Grid (hairline divided) -->
+          <!-- Headline KPI Grid (hairline divided) -->
           <div class="reveal reveal-2">
             <div class="section-head">
-              <h2 class="section-label">01 — overview</h2>
+              <h2 class="section-label">overview</h2>
               <span class="micro-label">aggregate metrics</span>
             </div>
             <div id="insights-kpi-grid" class="stat-grid"></div>
           </div>
 
-          <!-- 02 — Charts -->
+          <!-- Charts -->
           <div class="reveal reveal-3">
             <div class="section-head">
-              <h2 class="section-label">02 — fidelity &amp; latency</h2>
+              <h2 class="section-label">fidelity &amp; latency</h2>
               <span class="micro-label">monochrome comparison</span>
             </div>
             <div class="grid-2">
@@ -337,10 +333,10 @@
             </div>
           </div>
 
-          <!-- 03 — Per-Sign & Category Breakdown -->
+          <!-- Per-Sign & Category Breakdown -->
           <div class="reveal reveal-4">
             <div class="section-head">
-              <h2 class="section-label">03 — breakdown</h2>
+              <h2 class="section-label">breakdown</h2>
               <span class="micro-label">by sign &amp; category</span>
             </div>
             <div class="grid-2">
@@ -375,10 +371,10 @@
                       <tr>
                         <th>category</th>
                         <th>runs</th>
-                        <th>a1 time</th>
-                        <th>a2 time</th>
-                        <th>a1 rec</th>
-                        <th>a2 rec</th>
+                        <th>2d time</th>
+                        <th>3d time</th>
+                        <th>2d rec</th>
+                        <th>3d rec</th>
                       </tr>
                     </thead>
                     <tbody id="insights-category-tbody"></tbody>
@@ -388,10 +384,10 @@
             </div>
           </div>
 
-          <!-- 04 — Clinical Diagnostics & Failure Modes -->
+          <!-- Clinical Diagnostics & Failure Modes -->
           <div class="reveal reveal-5">
             <div class="section-head">
-              <h2 class="section-label">04 — diagnostics</h2>
+              <h2 class="section-label">diagnostics</h2>
               <span id="insights-parser-pill" class="micro-label"></span>
             </div>
             <div class="card tight-stack">
@@ -410,11 +406,19 @@
       <div id="followup-bar" class="followup-bar hidden">
         <div class="followup-inner">
           <input id="followup-input" type="text"
-            placeholder='Refine presentation — e.g. "make left eyelid droop severe" or "change skin tone to monk_8"'
+            placeholder='Refine presentation (e.g., "make left eyelid droop severe" or "change skin tone to monk_8")'
             class="followup-input"
             onkeydown="if(event.key==='Enter'){submitFollowup();}"
             aria-label="Follow-up clinical instruction" />
-          <button type="button" onclick="submitFollowup()" id="followup-btn" class="btn-primary btn-primary--icon" aria-label="Submit refinement" title="Refine">
+          <div class="picker" id="followup-model-picker">
+            <button type="button" onclick="togglePicker('followup-model-menu')" id="followup-model-trigger" class="picker-trigger" title="Change model for refinement">
+              <span class="micro-label">model</span>
+              <span id="followup-model-trigger-label">loading...</span>
+              <span aria-hidden="true" style="color:var(--gray-400);">▾</span>
+            </button>
+            <div id="followup-model-menu" class="picker-menu picker-menu--right picker-menu--up hidden"></div>
+          </div>
+          <button type="button" onclick="handleFollowupAction()" id="followup-btn" class="btn-primary btn-primary--icon" aria-label="Submit refinement" title="Refine">
             ↑
           </button>
         </div>
@@ -765,14 +769,10 @@
       document.body.style.overflow = open ? 'hidden' : '';
     }
 
-    function setHeaderStatus(label, pulsing = false) {
-      const textEl = document.getElementById('header-status-label');
-      const dotEl = document.getElementById('header-status-dot');
-      if (textEl) textEl.textContent = label;
-      if (dotEl) dotEl.classList.toggle('status-dot--pulse', pulsing);
-    }
-
     let latestArmMedia = { arm1: null, arm2: null };
+    let stoppedArms = new Set();
+    let activeStreamArms = [];
+    let pendingStopAll = false;
     let exploreState = { mode: 'image', zoom: 1, panX: 0, panY: 0, dragging: false, startX: 0, startY: 0, showingPng: false, glbUrl: '', pngUrl: '' };
 
     function trashIconSvg() {
@@ -781,6 +781,10 @@
 
     function maximizeIconSvg() {
       return `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/></svg>`;
+    }
+
+    function stopIconSvg(size = 10) {
+      return `<svg width="${size}" height="${size}" viewBox="0 0 12 12" fill="currentColor" aria-hidden="true"><rect x="1.5" y="1.5" width="9" height="9" rx="2" /></svg>`;
     }
 
     async function init() {
@@ -807,8 +811,11 @@
 
     function togglePicker(menuId) {
       const target = document.getElementById(menuId);
-      const otherId = menuId === 'mode-menu' ? 'model-menu' : 'mode-menu';
-      document.getElementById(otherId)?.classList.add('hidden');
+      ['mode-menu', 'model-menu', 'followup-model-menu'].forEach(id => {
+        if (id !== menuId) {
+          document.getElementById(id)?.classList.add('hidden');
+        }
+      });
       target?.classList.toggle('hidden');
     }
 
@@ -818,6 +825,9 @@
       }
       if (!e.target.closest('#model-picker')) {
         document.getElementById('model-menu')?.classList.add('hidden');
+      }
+      if (!e.target.closest('#followup-model-picker')) {
+        document.getElementById('followup-model-menu')?.classList.add('hidden');
       }
     });
 
@@ -844,8 +854,8 @@
     function renderModelMenu() {
       const models = appConfig?.models || [];
       const active = models.find(m => m.id === selectedModel);
-      document.getElementById('model-trigger-label').textContent = (active ? active.label : (selectedModel || 'default')).toLowerCase();
-      document.getElementById('model-menu').innerHTML = models.map(m => {
+      const labelText = (active ? active.label : (selectedModel || 'default')).toLowerCase();
+      const markup = models.map(m => {
         const isSel = m.id === selectedModel;
         return `
           <button type="button" onclick="selectModel('${escapeHtml(m.id)}')" class="picker-option ${isSel ? 'is-selected' : ''}">
@@ -857,12 +867,21 @@
           </button>
         `;
       }).join('');
+      const mainLabel = document.getElementById('model-trigger-label');
+      if (mainLabel) mainLabel.textContent = labelText;
+      const mainMenu = document.getElementById('model-menu');
+      if (mainMenu) mainMenu.innerHTML = markup;
+      const followupLabel = document.getElementById('followup-model-trigger-label');
+      if (followupLabel) followupLabel.textContent = labelText;
+      const followupMenu = document.getElementById('followup-model-menu');
+      if (followupMenu) followupMenu.innerHTML = markup;
     }
 
     function selectModel(modelId) {
       selectedModel = modelId;
       renderModelMenu();
       document.getElementById('model-menu')?.classList.add('hidden');
+      document.getElementById('followup-model-menu')?.classList.add('hidden');
     }
 
     function updateActionVisibility() {
@@ -946,7 +965,7 @@
       `).join('');
 
       if (allRuns.length > 0) {
-        document.getElementById('composer-cards-label').textContent = '02 — recent cases';
+        document.getElementById('composer-cards-label').textContent = 'recent cases';
         const cards = allRuns.slice(0, 3).map(r => {
           const thumb = r.arms?.arm1?.image_url || r.arms?.arm2?.image_url || '';
           const safeId = escapeHtml(r.run_id);
@@ -979,7 +998,7 @@
           </div>
         `;
       } else {
-        document.getElementById('composer-cards-label').textContent = '02 — test cases';
+        document.getElementById('composer-cards-label').textContent = 'test cases';
         container.innerHTML = `<div style="display:flex;flex-wrap:wrap;align-items:center;gap:0.45rem;">${presetStrip}</div>`;
       }
       updateActionVisibility();
@@ -1026,8 +1045,42 @@
       });
     }
 
+    function handleFollowupAction() {
+      if (isStreaming) {
+        stopAllArms();
+      } else {
+        submitFollowup();
+      }
+    }
+
+    function setFollowupStreamingState(streaming) {
+      const followupBtn = document.getElementById('followup-btn');
+      const followupInput = document.getElementById('followup-input');
+      if (followupBtn) {
+        if (streaming) {
+          followupBtn.disabled = false;
+          followupBtn.classList.add('is-stop');
+          followupBtn.innerHTML = stopIconSvg(11);
+          followupBtn.title = 'Stop generating';
+          followupBtn.setAttribute('aria-label', 'Stop generating');
+        } else {
+          followupBtn.disabled = false;
+          followupBtn.classList.remove('is-stop');
+          followupBtn.textContent = '↑';
+          followupBtn.title = 'Refine';
+          followupBtn.setAttribute('aria-label', 'Submit refinement');
+        }
+      }
+      if (followupInput) {
+        followupInput.disabled = streaming;
+        followupInput.placeholder = streaming
+          ? 'Generating outputs… click stop to cancel'
+          : 'Refine presentation (e.g., "make left eyelid droop severe" or "change skin tone to monk_8")';
+      }
+    }
+
     async function submitFollowup() {
-      if (!currentRunId) return;
+      if (isStreaming || !currentRunId) return;
       const input = document.getElementById('followup-input');
       const instruction = input.value.trim();
       if (!instruction) return;
@@ -1040,12 +1093,13 @@
 
     async function executeStream(url, body) {
       const submitBtn = document.getElementById('submit-btn');
-      const followupBtn = document.getElementById('followup-btn');
       isStreaming = true;
       currentRunId = null;
+      stoppedArms = new Set();
+      activeStreamArms = [];
+      pendingStopAll = false;
       submitBtn.disabled = true;
-      followupBtn.disabled = true;
-      setHeaderStatus('running', true);
+      setFollowupStreamingState(true);
 
       showView('run');
       document.getElementById('comparison-card').classList.add('hidden');
@@ -1088,9 +1142,9 @@
         `;
       } finally {
         isStreaming = false;
+        pendingStopAll = false;
         submitBtn.disabled = false;
-        followupBtn.disabled = false;
-        setHeaderStatus('ready', false);
+        setFollowupStreamingState(false);
         updateActionVisibility();
       }
     }
@@ -1098,24 +1152,35 @@
     function handleStreamEvent(evt) {
       if (evt.type === 'run_start') {
         currentRunId = evt.run_id;
-        setupArmColumns(evt.selected_arms);
+        setupArmColumns(evt.selected_arms, true);
+        if (pendingStopAll) {
+          stopAllArms();
+        }
       } else if (evt.type === 'step_update') {
-        updateStepRow(evt.arm, evt);
+        if (!stoppedArms.has(evt.arm)) {
+          updateStepRow(evt.arm, evt);
+        }
       } else if (evt.type === 'arm_complete') {
         renderArmOutput(evt.arm, evt.data);
+      } else if (evt.type === 'arm_stopped') {
+        markArmStopped(evt.arm, evt.reason || 'Stopped by user');
       } else if (evt.type === 'run_complete') {
         renderCompletedRun(evt.run);
+        refreshRuns();
+      } else if (evt.type === 'run_stopped') {
         refreshRuns();
       }
     }
 
-    function setupArmColumns(selectedArms) {
+    function setupArmColumns(selectedArms, showStopButtons = false) {
       latestArmMedia = { arm1: null, arm2: null };
+      stoppedArms = new Set();
+      activeStreamArms = [...selectedArms];
       const grid = document.getElementById('arms-grid');
       grid.className = selectedArms.length === 1 ? 'grid-single' : 'grid-2';
 
       grid.innerHTML = selectedArms.map(arm => {
-        const title = arm === 'arm1' ? 'Image (Arm 1)' : '3D Model (Arm 2)';
+        const title = arm === 'arm1' ? 'Image' : '3D Model';
         const tag = arm === 'arm1' ? 'diffusion 2d' : 'parametric 3d';
         return `
           <article class="card tight-stack">
@@ -1124,10 +1189,15 @@
                 <div class="heading-sm">${title}</div>
                 <div class="micro-label">${tag}</div>
               </div>
-              <button type="button" onclick="toggleSteps('${arm}')" id="arm-status-${arm}" class="btn-link">
-                <span class="status-dot status-dot--pulse"></span>
-                <span>running</span>
-              </button>
+              <div class="arm-card-actions">
+                <button type="button" onclick="toggleSteps('${arm}')" id="arm-status-${arm}" class="btn-link">
+                  <span class="status-dot status-dot--pulse"></span>
+                  <span>running</span>
+                </button>
+                <button type="button" onclick="stopArm('${arm}')" id="arm-stop-${arm}" class="arm-stop-btn ${showStopButtons ? '' : 'hidden'}" title="Stop ${title}" aria-label="Stop ${title}">
+                  ${stopIconSvg(9)}
+                </button>
+              </div>
             </div>
             <div id="steps-${arm}" class="steps-list"></div>
             <div id="output-${arm}" class="output-stage">
@@ -1136,6 +1206,76 @@
           </article>
         `;
       }).join('');
+    }
+
+    async function stopAllArms() {
+      if (!isStreaming) return;
+      const followupBtn = document.getElementById('followup-btn');
+      if (followupBtn) followupBtn.disabled = true;
+      if (!currentRunId) {
+        pendingStopAll = true;
+        return;
+      }
+      pendingStopAll = false;
+      activeStreamArms.forEach(arm => {
+        if (!stoppedArms.has(arm) && !latestArmMedia[arm]) {
+          markArmStopped(arm, 'Stopped by user');
+        }
+      });
+      try {
+        await fetch(`/api/runs/${encodeURIComponent(currentRunId)}/stop`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ arm: 'all' }),
+        });
+      } catch (e) {
+        // Stream end or server response will settle state
+      }
+    }
+
+    async function stopArm(arm) {
+      if (!currentRunId || stoppedArms.has(arm)) return;
+      const stopBtn = document.getElementById(`arm-stop-${arm}`);
+      if (stopBtn) {
+        stopBtn.disabled = true;
+      }
+      markArmStopped(arm, 'Stopped by user');
+      try {
+        await fetch(`/api/runs/${encodeURIComponent(currentRunId)}/stop`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ arm }),
+        });
+      } catch (e) {
+        // Stream end or server response will settle state
+      }
+    }
+
+    function markArmStopped(arm, reason = 'Stopped by user') {
+      stoppedArms.add(arm);
+      const stopBtn = document.getElementById(`arm-stop-${arm}`);
+      if (stopBtn) stopBtn.classList.add('hidden');
+
+      const statusBtn = document.getElementById(`arm-status-${arm}`);
+      if (statusBtn) {
+        statusBtn.innerHTML = `<span class="micro-label">stopped</span>`;
+      }
+
+      const stepsContainer = document.getElementById(`steps-${arm}`);
+      if (stepsContainer) {
+        stepsContainer.querySelectorAll('.spinner').forEach(sp => {
+          const stoppedIcon = document.createElement('span');
+          stoppedIcon.className = 'mono';
+          stoppedIcon.style.cssText = 'color:var(--gray-400);font-size:12px;';
+          stoppedIcon.textContent = '×';
+          sp.replaceWith(stoppedIcon);
+        });
+      }
+
+      const box = document.getElementById(`output-${arm}`);
+      if (box && !latestArmMedia[arm]) {
+        box.innerHTML = `<span class="micro-label">${escapeHtml(reason)}</span>`;
+      }
     }
 
     function toggleSteps(arm) {
@@ -1173,6 +1313,9 @@
     }
 
     function renderArmOutput(arm, data) {
+      const stopBtn = document.getElementById(`arm-stop-${arm}`);
+      if (stopBtn) stopBtn.classList.add('hidden');
+
       const statusBtn = document.getElementById(`arm-status-${arm}`);
       if (statusBtn) {
         statusBtn.innerHTML = `<span>${data.metrics.time_s}s ▾</span>`;
@@ -1320,7 +1463,7 @@
       const plausibilityCell = (armObj) => {
         if (!armObj) return null;
         const p = armObj.verification?.plausibility_score_1_to_5;
-        if (p == null) return '<span class="cell-muted">—</span>';
+        if (p == null) return '<span class="cell-muted">-</span>';
         return `<span class="mono" style="font-weight:${p >= 4 ? '600' : '400'};color:${p >= 4 ? 'var(--ink)' : 'var(--gray-500)'};">${p} / 5</span>`;
       };
 
@@ -1419,7 +1562,7 @@
       if (countLabel) countLabel.textContent = `${allRuns.length} ${allRuns.length === 1 ? 'case' : 'cases'}`;
 
       if (!allRuns.length) {
-        grid.innerHTML = `<div class="micro-label" style="grid-column:1 / -1;text-align:center;padding:3rem 0;">no runs saved yet — create one from new patient</div>`;
+        grid.innerHTML = `<div class="micro-label" style="grid-column:1 / -1;text-align:center;padding:3rem 0;">no runs saved yet. create one from new patient</div>`;
         return;
       }
       grid.innerHTML = allRuns.map(r => {
@@ -1431,17 +1574,17 @@
             <button type="button" data-run-id="${safeId}" onclick="openRun(this.dataset.runId)" style="width:100%;text-align:left;display:block;">
               <div class="split-thumb">
                 <div class="card-img-wrap">
-                  ${img1 ? `<img src="${img1}" alt="Arm 1 output" />` : `<span class="micro-label">no 2d</span>`}
+                  ${img1 ? `<img src="${img1}" alt="2D image output" />` : `<span class="micro-label">no 2d</span>`}
                 </div>
                 <div class="card-img-wrap">
-                  ${img2 ? `<img src="${img2}" alt="Arm 2 output" />` : `<span class="micro-label">no 3d</span>`}
+                  ${img2 ? `<img src="${img2}" alt="3D model output" />` : `<span class="micro-label">no 3d</span>`}
                 </div>
               </div>
               <div style="padding:1rem;display:flex;flex-direction:column;gap:0.4rem;">
                 <div style="font-size:14px;font-weight:500;color:var(--ink);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${escapeHtml(r.title)}</div>
                 <div style="display:flex;align-items:center;justify-content:space-between;gap:0.5rem;">
                   <span class="micro-label">${escapeHtml(r.category || '')}</span>
-                  <span class="micro-label micro-label--muted">${r.arms?.arm1?.metrics?.time_s ?? '—'}s · ${r.arms?.arm2?.metrics?.time_s ?? '—'}s</span>
+                  <span class="micro-label micro-label--muted">${r.arms?.arm1?.metrics?.time_s ?? '-'}s · ${r.arms?.arm2?.metrics?.time_s ?? '-'}s</span>
                 </div>
               </div>
             </button>
@@ -1473,13 +1616,13 @@
           labels: ['Sign Recall', 'Full Pass', 'First-Pass', 'Monk Match', 'No Extra Signs'],
           datasets: [
             {
-              label: 'Arm 1 · 2D',
+              label: 'Image',
               data: [a1.avg_recall_pct || 0, a1.accuracy_passed_pct || 0, a1.first_pass_pct || 0, a1.monk_match_pct ?? 0, noHalluc1],
               backgroundColor: ink,
               borderRadius: 3,
             },
             {
-              label: 'Arm 2 · 3D',
+              label: '3D Model',
               data: [a2.avg_recall_pct || 0, a2.accuracy_passed_pct || 0, a2.first_pass_pct || 0, a2.monk_match_pct ?? 0, noHalluc2],
               backgroundColor: secondary,
               borderRadius: 3,
@@ -1507,8 +1650,8 @@
         data: {
           labels: ['End-to-End (s)', 'Pure Render (s)', 'Verify Overhead (s)'],
           datasets: [
-            { label: 'Arm 1 · 2D', data: [a1.median_time_s || 0, render1, overhead1], backgroundColor: ink, borderRadius: 3 },
-            { label: 'Arm 2 · 3D', data: [a2.median_time_s || 0, render2, overhead2], backgroundColor: secondary, borderRadius: 3 }
+            { label: 'Image', data: [a1.median_time_s || 0, render1, overhead1], backgroundColor: ink, borderRadius: 3 },
+            { label: '3D Model', data: [a2.median_time_s || 0, render2, overhead2], backgroundColor: secondary, borderRadius: 3 }
           ]
         },
         options: {
@@ -1536,8 +1679,8 @@
       const h2h = data.head_to_head || {};
       const parser = data.parser || {};
 
-      const fmtPct = (v) => (v !== null && v !== undefined ? `${v}%` : '—');
-      const fmtNum = (v, suffix = '') => (v !== null && v !== undefined ? `${v}${suffix}` : '—');
+      const fmtPct = (v) => (v !== null && v !== undefined ? `${v}%` : '-');
+      const fmtNum = (v, suffix = '') => (v !== null && v !== undefined ? `${v}${suffix}` : '-');
 
       const speedupLabel = h2h.arm2_speedup_x
         ? (h2h.arm2_speedup_x >= 1 ? `3d is ${h2h.arm2_speedup_x}× faster` : `2d is ${(1 / h2h.arm2_speedup_x).toFixed(1)}× faster`)
@@ -1552,11 +1695,11 @@
           <div class="stat-pair">
             <div class="stat-arm">
               <span class="micro-label">2d</span>
-              <span class="pixel-stat">${a1.runs ? fmtPct(a1.avg_recall_pct) : '—'}</span>
+              <span class="pixel-stat">${a1.runs ? fmtPct(a1.avg_recall_pct) : '-'}</span>
             </div>
             <div class="stat-arm" style="text-align:right;">
               <span class="micro-label">3d</span>
-              <span class="pixel-stat">${a2.runs ? fmtPct(a2.avg_recall_pct) : '—'}</span>
+              <span class="pixel-stat">${a2.runs ? fmtPct(a2.avg_recall_pct) : '-'}</span>
             </div>
           </div>
           <div class="stat-note">${escapeHtml(h2hLabel)}</div>
@@ -1567,11 +1710,11 @@
           <div class="stat-pair">
             <div class="stat-arm">
               <span class="micro-label">2d</span>
-              <span class="pixel-stat">${a1.runs ? fmtPct(a1.first_pass_pct) : '—'}</span>
+              <span class="pixel-stat">${a1.runs ? fmtPct(a1.first_pass_pct) : '-'}</span>
             </div>
             <div class="stat-arm" style="text-align:right;">
               <span class="micro-label">3d</span>
-              <span class="pixel-stat">${a2.runs ? fmtPct(a2.first_pass_pct) : '—'}</span>
+              <span class="pixel-stat">${a2.runs ? fmtPct(a2.first_pass_pct) : '-'}</span>
             </div>
           </div>
           <div class="stat-note">avg retries: 2d ${fmtNum(a1.avg_fixes)} · 3d ${fmtNum(a2.avg_fixes)}</div>
@@ -1597,11 +1740,11 @@
           <div class="stat-pair">
             <div class="stat-arm">
               <span class="micro-label">2d</span>
-              <span class="pixel-stat">${a1.runs ? `${a1.median_time_s}s` : '—'}</span>
+              <span class="pixel-stat">${a1.runs ? `${a1.median_time_s}s` : '-'}</span>
             </div>
             <div class="stat-arm" style="text-align:right;">
               <span class="micro-label">3d</span>
-              <span class="pixel-stat">${a2.runs ? `${a2.median_time_s}s` : '—'}</span>
+              <span class="pixel-stat">${a2.runs ? `${a2.median_time_s}s` : '-'}</span>
             </div>
           </div>
           <div class="stat-note">${escapeHtml(speedupLabel)} · ${(a1.median_tokens || 0).toLocaleString()} vs ${(a2.median_tokens || 0).toLocaleString()} tok</div>
@@ -1613,8 +1756,8 @@
       const signBody = document.getElementById('insights-sign-tbody');
       signBody.innerHTML = (data.by_sign || []).length
         ? data.by_sign.map(s => {
-            const c1 = s.arm1_total ? `${s.arm1_recall_pct}% (${s.arm1_hits}/${s.arm1_total})` : '—';
-            const c2 = s.arm2_total ? `${s.arm2_recall_pct}% (${s.arm2_hits}/${s.arm2_total})` : '—';
+            const c1 = s.arm1_total ? `${s.arm1_recall_pct}% (${s.arm1_hits}/${s.arm1_total})` : '-';
+            const c2 = s.arm2_total ? `${s.arm2_recall_pct}% (${s.arm2_hits}/${s.arm2_total})` : '-';
             return `
               <tr>
                 <td style="font-weight:500;">${escapeHtml(s.sign.replace(/_/g, ' '))}</td>
@@ -1632,10 +1775,10 @@
             <tr>
               <td style="font-weight:500;">${escapeHtml(c.category)}</td>
               <td class="cell-muted">${c.runs}</td>
-              <td class="mono" style="font-size:12px;">${c.arm1_median_s !== null ? c.arm1_median_s + 's' : '—'}</td>
-              <td class="mono" style="font-size:12px;">${c.arm2_median_s !== null ? c.arm2_median_s + 's' : '—'}</td>
-              <td class="mono" style="font-size:12px;">${c.arm1_recall_pct !== null ? c.arm1_recall_pct + '%' : '—'}</td>
-              <td class="mono" style="font-size:12px;">${c.arm2_recall_pct !== null ? c.arm2_recall_pct + '%' : '—'}</td>
+              <td class="mono" style="font-size:12px;">${c.arm1_median_s !== null ? c.arm1_median_s + 's' : '-'}</td>
+              <td class="mono" style="font-size:12px;">${c.arm2_median_s !== null ? c.arm2_median_s + 's' : '-'}</td>
+              <td class="mono" style="font-size:12px;">${c.arm1_recall_pct !== null ? c.arm1_recall_pct + '%' : '-'}</td>
+              <td class="mono" style="font-size:12px;">${c.arm2_recall_pct !== null ? c.arm2_recall_pct + '%' : '-'}</td>
             </tr>
           `).join('')
         : `<tr><td colspan="6" class="cell-muted" style="text-align:center;padding:1.5rem 0;">run a comparison to populate categories</td></tr>`;
@@ -1678,8 +1821,8 @@
       };
 
       document.getElementById('insights-failures').innerHTML =
-        renderArmDiag('Arm 1 — Diffusion Image', a1) +
-        renderArmDiag('Arm 2 — Parametric 3D', a2);
+        renderArmDiag('Image', a1) +
+        renderArmDiag('3D Model', a2);
     }
 
     function statusTag(text, ok) {
@@ -1752,7 +1895,7 @@
           || media.loadedUrl
           || media.rawUrl;
         openModal(bestSrc, {
-          title: arm === 'arm1' ? '2D Image (Arm 1)' : '3D Frontal Render (Arm 2)',
+          title: arm === 'arm1' ? 'Image' : '3D Frontal Render',
           fallbackSrc: media.rawUrl,
           downloadUrl: media.rawUrl,
           downloadLabel: 'png ↓',
@@ -1798,7 +1941,7 @@
       exploreState.glbUrl = glbUrl;
       exploreState.pngUrl = pngUrl || '';
 
-      document.getElementById('explore-modal-title').textContent = '3D Parametric Model (Arm 2)';
+      document.getElementById('explore-modal-title').textContent = '3D Model';
       document.getElementById('explore-modal-hint').textContent = 'drag to orbit · scroll to zoom · right-drag to pan';
       document.getElementById('explore-img-controls').classList.add('hidden');
       document.getElementById('explore-3d-controls').classList.remove('hidden');
@@ -2018,6 +2161,7 @@
         toggleMobileMenu(false);
         document.getElementById('mode-menu')?.classList.add('hidden');
         document.getElementById('model-menu')?.classList.add('hidden');
+        document.getElementById('followup-model-menu')?.classList.add('hidden');
       }
     });
 
@@ -2028,6 +2172,8 @@
     window.showView = showView;
     window.startNewRun = startNewRun;
     window.submitFollowup = submitFollowup;
+    window.handleFollowupAction = handleFollowupAction;
+    window.stopAllArms = stopAllArms;
     window.prefillPreset = prefillPreset;
     window.togglePicker = togglePicker;
     window.selectMode = selectMode;
@@ -2035,6 +2181,7 @@
     window.openRun = openRun;
     window.handleSearch = handleSearch;
     window.toggleSteps = toggleSteps;
+    window.stopArm = stopArm;
     window.openModal = openModal;
     window.openExploreArm = openExploreArm;
     window.openExplore3D = openExplore3D;

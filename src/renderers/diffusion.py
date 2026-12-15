@@ -252,9 +252,14 @@ class DiffusionRenderer(BaseRenderer):
             contents.append(types.Part.from_bytes(data=source_image_path.read_bytes(), mime_type="image/png"))
 
         img_size = self._normalize_gemini_image_size(settings.gemini_image_size)
+        # gemini-3.1-flash-lite-image only supports 1K output (rejects 512/2K/4K with 400 INVALID_ARGUMENT).
+        if "flash-lite-image" in model_id.lower() and img_size != "1K":
+            img_size = "1K"
         config_kwargs: Dict[str, object] = {"response_modalities": ["TEXT", "IMAGE"]}
+        image_cfg_kwargs: Dict[str, object] = {"aspect_ratio": "1:1"}
         if img_size:
-            config_kwargs["image_config"] = types.ImageConfig(image_size=img_size)
+            image_cfg_kwargs["image_size"] = img_size
+        config_kwargs["image_config"] = types.ImageConfig(**image_cfg_kwargs)
 
         try:
             response = client.models.generate_content(

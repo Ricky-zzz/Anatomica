@@ -368,7 +368,8 @@ def test_gemini_image_generate_and_edit(monkeypatch, tmp_path):
 
     assert gm._call_gemini("edit ptosis", source_image_path=src) == b"gemini-png"
     assert len(calls[-1]["contents"]) == 2
-    assert calls[-1]["config"].image_config.image_size == "512"
+    assert calls[-1]["config"].image_config.image_size == "1K"
+    assert calls[-1]["config"].image_config.aspect_ratio == "1:1"
 
 
 def test_gemini_image_size_normalization_and_fallback(monkeypatch):
@@ -385,7 +386,8 @@ def test_gemini_image_size_normalization_and_fallback(monkeypatch):
     class FakeModels:
         def generate_content(self, model=None, contents=None, config=None):
             calls.append(config)
-            if getattr(config, "image_config", None) is not None:
+            img_cfg = getattr(config, "image_config", None)
+            if img_cfg is not None and getattr(img_cfg, "image_size", None) == "512":
                 raise ValueError("INVALID_ARGUMENT: image_size 512 is not supported by this model")
             part = SimpleNamespace(inline_data=SimpleNamespace(data=b"fallback-png"))
             return SimpleNamespace(candidates=[SimpleNamespace(content=SimpleNamespace(parts=[part]))])
@@ -405,7 +407,20 @@ def test_gemini_image_size_normalization_and_fallback(monkeypatch):
     assert gm._call_gemini("clinical portrait") == b"fallback-png"
     assert len(calls) == 2
     assert calls[0].image_config.image_size == "512"
+    assert calls[0].image_config.aspect_ratio == "1:1"
     assert calls[1].image_config is None
+
+    # gemini-3.1-flash-lite-image clamps 0.5K -> 1K up front so it never hits the 400 retry.
+    calls.clear()
+    lite = DiffusionRenderer(
+        provider="gemini",
+        model="gemini-3.1-flash-lite-image",
+        gemini_api_key="AIzaSyTestKey123456",
+    )
+    assert lite._call_gemini("clinical portrait") == b"fallback-png"
+    assert len(calls) == 1
+    assert calls[0].image_config.image_size == "1K"
+    assert calls[0].image_config.aspect_ratio == "1:1"
 
 
 def test_gemini_llm_models_and_override_fallback(monkeypatch):
@@ -440,3 +455,63 @@ def test_gemini_llm_models_and_override_fallback(monkeypatch):
     )
     live_models = fetch_gemini_models()
     assert [m["id"] for m in live_models] == ["gemini-4-hydrogen", "gemini-4-neon"]
+
+
+def test_gemini_transient_503_fallback_and_clean_verifier_note(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+    from PIL import Image
+    import google.genai as genai_mod
+    from config.settings import settings
+    from src.agents.verifier import VerifierAgent
+    from src.utils.llm_client import generate_json_text_with_meta, generate_json_vision_with_meta
+
+    tried_models = []
+
+    class FakeModels:
+        def generate_content(self, model=None, contents=None, config=None):
+            tried_models.append(model)
+            if model == "gemini-4-hydrogen":
+                raise RuntimeError("503 UNAVAILABLE. This model is currently experiencing high demand.")
+            return SimpleNamespace(
+                text='{"ok": true}',
+                usage_metadata=SimpleNamespace(prompt_token_count=10, candidates_token_count=5, total_token_count=15),
+            )
+
+    class FakeClient:
+        def __init__(self, api_key=None):
+            self.models = FakeModels()
+
+    monkeypatch.setattr(genai_mod, "Client", FakeClient)
+    monkeypatch.setattr(settings, "gemini_api_key", "AIzaSyLiveKey12345")
+
+    text_res = generate_json_text_with_meta(
+        prompt="parse test",
+        provider="gemini",
+        model_override="gemini-4-hydrogen",
+    )
+    assert text_res is not None
+    assert text_res.data == {"ok": True}
+    assert text_res.model == "gemini-3.8-flash"
+    assert tried_models == ["gemini-4-hydrogen", "gemini-3.8-flash"]
+
+    tried_models.clear()
+    img_path = tmp_path / "face.png"
+    Image.new("RGB", (64, 64), color=(180, 140, 120)).save(img_path)
+
+    vlm_res = generate_json_vision_with_meta(
+        image_path=img_path,
+        prompt="verify test",
+        provider="gemini",
+        model_override="gemini-4-hydrogen",
+    )
+    assert vlm_res is not None
+    assert vlm_res.data == {"ok": True}
+    assert vlm_res.model == "gemini-3.8-flash"
+    assert tried_models == ["gemini-4-hydrogen", "gemini-3.8-flash"]
+
+    # Ensure fallback mock notes never leak raw API error payloads to the UI
+    agent = VerifierAgent(provider="offline")
+    schema = TraitSchema(sex="male", age="geriatric", skin_tone="monk_5", signs=[])
+    report = agent._mock_verify(schema, error="503 UNAVAILABLE. {'error': {'code': 503}}")
+    assert "503" not in report["notes"]
+    assert "UNAVAILABLE" not in report["notes"]

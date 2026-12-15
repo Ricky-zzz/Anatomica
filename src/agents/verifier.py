@@ -156,9 +156,9 @@ class VerifierAgent:
             }
 
     def _mock_verify(self, schema: TraitSchema, error: Optional[str] = None) -> Dict[str, Any]:
-        note = "Automated verification stub (VLM API key not configured or image offline)."
+        note = "Automated visual check was skipped while running offline."
         if error:
-            note = f"Automated verification fallback ({error})."
+            note = "Automated visual check was temporarily unavailable, so all requested signs are marked for manual review."
         return {
             "present_signs": [s.sign for s in schema.signs] + [c.id for c in getattr(schema, "custom_cues", []) or []],
             "missing_signs": [],

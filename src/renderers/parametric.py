@@ -89,13 +89,13 @@ class ParametricRenderer(BaseRenderer):
             "monk_1": (246, 237, 228),
             "monk_2": (243, 231, 219),
             "monk_3": (244, 216, 186),
-            "monk_4": (230, 184, 144),
-            "monk_5": (210, 156, 114),
-            "monk_6": (172, 124, 88),
-            "monk_7": (140, 96, 66),
-            "monk_8": (106, 72, 51),
-            "monk_9": (78, 53, 39),
-            "monk_10": (51, 38, 33),
+            "monk_4": (228, 184, 144),
+            "monk_5": (198, 146, 104),
+            "monk_6": (160, 114, 78),
+            "monk_7": (128, 86, 58),
+            "monk_8": (94, 62, 44),
+            "monk_9": (64, 44, 34),
+            "monk_10": (42, 32, 27),
         }
 
         base_albedo = monk_palette.get(schema.skin_tone.value, (214, 163, 124))
@@ -1832,7 +1832,7 @@ class ParametricRenderer(BaseRenderer):
         try:
             import pyrender
 
-            py_scene = pyrender.Scene(bg_color=[244, 246, 250, 255], ambient_light=[0.38, 0.37, 0.36])
+            py_scene = pyrender.Scene(bg_color=[244, 246, 250, 255], ambient_light=[0.24, 0.23, 0.23])
 
             for name, geom in trimesh_scene.geometry.items():
                 # Omit explicit material so pyrender preserves geom.visual.vertex_colors
@@ -1844,16 +1844,16 @@ class ParametricRenderer(BaseRenderer):
             camera_pose[:3, 3] = [0.0, -0.04, 3.15]
             py_scene.add(camera, pose=camera_pose)
 
-            # Clinical 3-point lighting: warm key (skin subsurface feel) + cool fill + top rim
-            # for wrinkle/aging relief and wet speculars (diaphoresis, glassy eyes, tears).
+            # Balanced clinical 3-point lighting calibrated so frontal cheeks preserve true Monk albedo
+            # without washing out ~1 tier lighter under over-bright directional lights.
             key_pose = self._look_at_pose((1.4, 1.1, 3.0), (0.0, 0.0, 0.1))
-            py_scene.add(pyrender.DirectionalLight(color=[1.0, 0.98, 0.94], intensity=1.35), pose=key_pose)
+            py_scene.add(pyrender.DirectionalLight(color=[1.0, 0.98, 0.94], intensity=1.05), pose=key_pose)
 
             fill_pose = self._look_at_pose((-1.6, 0.35, 2.8), (0.0, 0.0, 0.1))
-            py_scene.add(pyrender.DirectionalLight(color=[0.96, 0.97, 1.0], intensity=0.62), pose=fill_pose)
+            py_scene.add(pyrender.DirectionalLight(color=[0.96, 0.97, 1.0], intensity=0.45), pose=fill_pose)
 
             rim_pose = self._look_at_pose((0.2, 2.2, 1.2), (0.0, 0.1, 0.0))
-            py_scene.add(pyrender.DirectionalLight(color=[1.0, 1.0, 1.0], intensity=0.45), pose=rim_pose)
+            py_scene.add(pyrender.DirectionalLight(color=[1.0, 1.0, 1.0], intensity=0.35), pose=rim_pose)
 
             r = pyrender.OffscreenRenderer(512, 512)
             try:
@@ -1924,7 +1924,8 @@ class ParametricRenderer(BaseRenderer):
         n_dot_k = np.clip(N @ key_d * -1.0, 0.0, 1.0)
         n_dot_f = np.clip(N @ fill_d * -1.0, 0.0, 1.0)
         n_dot_r = np.clip(N @ rim_d * -1.0, 0.0, 1.0)
-        diffuse = 0.38 + 0.75 * n_dot_k + 0.30 * n_dot_f + 0.22 * n_dot_r
+        # Normalize frontal diffuse gain near ~0.95 so skin tone matches Monk albedo without washing out
+        diffuse = 0.26 + 0.48 * n_dot_k + 0.18 * n_dot_f + 0.12 * n_dot_r
         half_v = (key_d * -1.0 + view_d * -1.0)
         half_v /= max(np.linalg.norm(half_v), 1e-6)
         spec = np.clip(N @ half_v, 0.0, 1.0) ** 42.0

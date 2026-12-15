@@ -903,6 +903,36 @@ a:hover {
   padding: 0;
   border-radius: var(--radius-sm);
   font-size: 14px;
+  flex-shrink: 0;
+}
+
+.btn-primary--icon.is-stop {
+  border-radius: var(--radius-pill);
+  background: var(--ink);
+  color: var(--bg);
+  box-shadow: 0 0 0 0 rgba(var(--ink-rgb), 0.18);
+  animation: stopRing 2s ease-out infinite;
+}
+
+.btn-primary--icon.is-stop:hover:not(:disabled) {
+  opacity: 0.88;
+  transform: scale(1.04);
+}
+
+.btn-primary--icon.is-stop:active:not(:disabled) {
+  transform: scale(0.95);
+}
+
+@keyframes stopRing {
+  0% {
+    box-shadow: 0 0 0 0 rgba(var(--ink-rgb), 0.22);
+  }
+  70% {
+    box-shadow: 0 0 0 6px rgba(var(--ink-rgb), 0);
+  }
+  100% {
+    box-shadow: 0 0 0 0 rgba(var(--ink-rgb), 0);
+  }
 }
 
 .btn-secondary {
@@ -1104,6 +1134,11 @@ button.pill:hover {
   min-width: 16rem;
 }
 
+.picker-menu--up {
+  top: auto;
+  bottom: calc(100% + 6px);
+}
+
 .picker-option {
   width: 100%;
   display: flex;
@@ -1245,6 +1280,43 @@ button.pill:hover {
   gap: 0.75rem;
   padding-bottom: 0.75rem;
   border-bottom: 1px solid var(--gray-200);
+}
+
+.arm-card-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.55rem;
+  flex-shrink: 0;
+}
+
+.arm-stop-btn {
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--gray-300);
+  background: var(--bg);
+  color: var(--ink);
+  flex-shrink: 0;
+  transition:
+    background-color var(--dur-micro) ease,
+    border-color var(--dur-micro) ease,
+    color var(--dur-micro) ease,
+    transform var(--dur-micro) var(--ease-out);
+}
+
+.arm-stop-btn:hover:not(:disabled) {
+  background: var(--ink);
+  border-color: var(--ink);
+  color: var(--bg);
+  transform: scale(1.06);
+}
+
+.arm-stop-btn:active:not(:disabled) {
+  transform: scale(0.94);
 }
 
 .steps-list {
