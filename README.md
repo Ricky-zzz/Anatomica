@@ -110,15 +110,15 @@ anatomica/
 
 ---
 
-## 4. Getting Started
+## 4. Getting Started (Clone & Run Web Studio)
 
 ### Prerequisites
 
 - **Python 3.10+** installed
 - **Git**
-- Optional free-tier API keys for live cloud runs (OpenCode Go, Google AI Studio Gemini, Cloudflare Workers AI). Offline heuristic and placeholder fallbacks are included for local testing without keys.
+- Optional free-tier API keys for live cloud runs (OpenCode Go, Google AI Studio Gemini, NVIDIA NIM, or Cloudflare Workers AI). Offline heuristic and placeholder fallbacks are included for local testing without keys.
 
-### Installation
+### 1. Clone & Install Dependencies
 
 #### On Windows (PowerShell)
 
@@ -130,6 +130,8 @@ python -m venv .venv
 pip install -r requirements.txt
 ```
 
+> **PowerShell Tip:** If script execution is blocked when activating `.venv`, either run `Set-ExecutionPolicy -ExecutionPolicy RemoteSigned -Scope CurrentUser` once, or run commands directly with `.venv\Scripts\python.exe` (e.g., `.venv\Scripts\python.exe web_app.py`).
+
 #### On macOS / Linux (Bash)
 
 ```bash
@@ -140,14 +142,18 @@ source .venv/bin/activate
 pip install -r requirements.txt
 ```
 
+### 2. Optional: Copy FLAME 3D Assets (for Arm 2)
+
+Large `.pkl` model files are excluded from Git (`.gitignore`). For full **FLAME 2023 Open** 3D rendering on a new machine, copy `flame2023_Open.pkl` and `FLAME_masks.pkl` into `assets/flame/`. If omitted, Arm 2 automatically falls back to the built-in FLAME-compatible parametric 3D head.
+
 ---
 
 ## 5. Configuration
 
-Copy the example environment file:
+Copy the example environment file (`.env` is gitignored, so you will need to create it on each machine):
 
 ```bash
-# Windows:
+# Windows (PowerShell / CMD):
 copy .env.example .env
 
 # macOS / Linux:
@@ -179,11 +185,15 @@ Edit `.env` to configure your providers (see [.env.example](.env.example) for th
 
 ### Option A: Web Studio UI (Recommended)
 
+With your virtual environment activated:
+
 ```bash
 python web_app.py
 ```
 
-Then open [http://127.0.0.1:8000](http://127.0.0.1:8000) in your browser:
+*(On Windows without activating `.venv`, you can also run `.venv\Scripts\python.exe web_app.py`.)*
+
+Then open [http://127.0.0.1:8000](http://127.0.0.1:8000) in your browser (press `Ctrl+C` in the terminal to stop the server):
 1. Choose **Mode** (`Both image and 3D`, `Image`, or `3D model`) and **LLM/VLM Model** (`GLM-5.3-Flash`, `Gemini 4 Argon`, etc.).
 2. Click a preset or type a clinical prompt (e.g. `adult female with right facial droop and epiphora on the right eye, monk_4`) and submit.
 3. Rotate the live 3D FLAME bust directly in the browser, compare metrics, or ask follow-up edits in the bottom chat bar.
