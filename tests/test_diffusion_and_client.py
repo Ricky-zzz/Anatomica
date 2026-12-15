@@ -183,16 +183,44 @@ def test_fetch_opencode_models_filters_chat_completions_and_free(monkeypatch):
 
 
 def test_verifier_normalizes_dict_and_string_sign_lists():
-    from src.agents.verifier import _normalize_sign_list
+    from src.agents.verifier import _normalize_sign_list, _sanitize_report
 
     raw = [
         "jaundice",
         {"sign": "ptosis", "laterality": "left"},
         {"id": "pallor"},
+        "jaundice",
         "",
         None,
     ]
     assert _normalize_sign_list(raw) == ["jaundice", "ptosis", "pallor"]
+
+    # Disjointness + omitted expected ID + rubric plausibility cap when signs are missing
+    sanitized = _sanitize_report(
+        {
+            "present_signs": ["jaundice", "ptosis"],
+            "missing_signs": ["ptosis"],
+            "extra_signs": [],
+            "plausibility_score_1_to_5": 5,
+            "notes": "Good — mostly accurate.",
+        },
+        expected_ids=["jaundice", "ptosis", "pallor"],
+    )
+    assert sanitized["present_signs"] == ["jaundice"]
+    assert sanitized["missing_signs"] == ["ptosis", "pallor"]
+    assert sanitized["plausibility_score_1_to_5"] == 2
+    assert "—" not in sanitized["notes"]
+
+    perfect = _sanitize_report(
+        {
+            "present_signs": ["jaundice", "ptosis"],
+            "missing_signs": [],
+            "extra_signs": [],
+            "plausibility_score_1_to_5": 5,
+        },
+        expected_ids=["jaundice", "ptosis"],
+    )
+    assert perfect["plausibility_score_1_to_5"] == 5
 
 
 def test_fetch_opencode_models_includes_generate_content_models(monkeypatch):

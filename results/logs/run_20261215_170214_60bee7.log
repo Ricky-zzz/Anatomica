@@ -1,9 +1,9 @@
 === ANATOMICA GENERATION LOG ===
-Run ID      : run_20261215_164255_5ee19d
-Timestamp   : 2026-12-15T16:47:59.887494
+Run ID      : run_20261215_170214_60bee7
+Timestamp   : 2026-12-15T17:04:20.531243
 Mode        : compare
 Category    : Asymmetric
-LLM/VLM     : gemini-4-hydrogen (temp=0.1)
+LLM/VLM     : gemini-4-neon (temp=0.1)
 Prompt      : elderly male with jaundice, pale lips, and severe left eyelid ptosis, monk_5
 
 --- Extracted TraitSchema ---
@@ -41,7 +41,7 @@ Prompt      : elderly male with jaundice, pale lips, and severe left eyelid ptos
 }
 
 --- Shared Agent Traces ---
-[PARSE] provider=gemini model=gemini-4-hydrogen duration=125041.3ms tokens=1812 first_try=True
+[PARSE] provider=gemini model=gemini-4-neon duration=6795.8ms tokens=1546 first_try=True
   raw_response: {
   "sex": "male",
   "age": "geriatric",
@@ -75,32 +75,36 @@ Prompt      : elderly male with jaundice, pale lips, and severe left eyelid ptos
 
 === ARM1 (Diffusion Image) ===
 Status: success | Error: None
-Metrics: time=287.02s | tokens=4111 | recall=Passed (3/3) | fixes=0
+Metrics: time=124.1s | tokens=4363 | recall=Passed (3/3) | fixes=0
 Diffusion: provider=gemini model=gemini-3.1-flash-lite-image mode=text_to_image
 Final Prompt: Frontal headshot portrait photograph of an elderly male patient with medium golden-tan to warm light-brown complexion (Fitzpatrick skin type IV), wearing a plain light-gray crew-neck t-shirt. Plain neutral off-white studio wall background, even soft lighting, centered head-and-shoulders view looking straight at camera. Visible clinical signs: moderate distinct yellowish scleral icterus in the whites of both eyes with a subtle yellow undertone across the facial skin; moderate noticeably pale, washed-out lips and pallid, bloodless facial complexion; severe asymmetric drooping of only the patient's left upper eyelid partially covering the pupil (on the viewer's right side of the photograph), while the patient's right eye remains normally open (on the viewer's left side). Realistic medical reference photography, plain civilian shirt only, no doctor coat, no medical equipment, no unrequested symptoms.
-  [Attempt 1] mode=text_to_image file=2026-12-15_164500_elderly-male-with-jaundice.png render_ms=3098.1 recall=Passed (3/3)
+  [Attempt 1] mode=text_to_image file=2026-12-15_170221_elderly-male-with-jaundice.png render_ms=3560.2 recall=Passed (3/3)
     prompt: Frontal headshot portrait photograph of an elderly male patient with medium golden-tan to warm light-brown complexion (Fitzpatrick skin type IV), wearing a plain light-gray crew-neck t-shirt. Plain neutral off-white studio wall background, even soft lighting, centered head-and-shoulders view looking straight at camera. Visible clinical signs: moderate distinct yellowish scleral icterus in the whites of both eyes with a subtle yellow undertone across the facial skin; moderate noticeably pale, washed-out lips and pallid, bloodless facial complexion; severe asymmetric drooping of only the patient's left upper eyelid partially covering the pupil (on the viewer's right side of the photograph), while the patient's right eye remains normally open (on the viewer's left side). Realistic medical reference photography, plain civilian shirt only, no doctor coat, no medical equipment, no unrequested symptoms.
     verify: present=['jaundice', 'pallor', 'ptosis'] missing=[] extra=[] skin=monk_5 score=3
-    notes : The image clearly shows yellowish skin and eyes, pale lips, and a drooping left eyelid matching the expected skin tone.
+    notes : The yellowing, pale lips, and left eyelid droop are all clearly visible. The skin tone matches well, though the droop looks fairly mild.
     raw   : {
-  "present_signs": ["jaundice", "pallor", "ptosis"],
+  "present_signs": [
+    "jaundice",
+    "pallor",
+    "ptosis"
+  ],
   "missing_signs": [],
   "extra_signs": [],
   "skin_tone_evaluated": "monk_5",
   "plausibility_score_1_to_5": 3,
-  "notes": "The image clearly shows yellowish skin and eyes, pale lips, and a drooping left eyelid matching the expected skin tone."
+  "notes": "The yellowing, pale lips, and left eyelid droop are all clearly visible. The skin tone matches well, though the droop looks fairly mild."
 }
 
 === ARM2 (Parametric 3D) ===
 Status: success | Error: None
-Metrics: time=142.42s | tokens=3773 | recall=Passed (3/3) | fixes=0
+Metrics: time=125.86s | tokens=4444 | recall=Passed (3/3) | fixes=0
 3D Engine: FLAME 2023 Open (flame2023_Open.pkl, CPU) (flame_native=True)
 Parameters:
 {
   "base_albedo_rgb": [
-    210,
-    156,
-    114
+    198,
+    146,
+    104
   ],
   "material_tints": {
     "sclera_tint_yellow": 0.65,
@@ -135,8 +139,8 @@ Parameters:
   "skin_tone_shift": 0.0,
   "sign_gains": {}
 }
-Verify: present=['jaundice', 'pallor', 'ptosis'] missing=[] extra=[] skin=monk_4 score=3
-  notes : The left eyelid droop, pale lips, and yellowing around the eyes are clearly displayed. The skin tone appears slightly lighter than requested.
+Verify: present=['jaundice', 'pallor', 'ptosis'] missing=[] extra=[] skin=monk_5 score=3
+  notes : The yellowing, pale lips, and drooping left eyelid match well.
   raw   : {
   "present_signs": [
     "jaundice",
@@ -145,7 +149,7 @@ Verify: present=['jaundice', 'pallor', 'ptosis'] missing=[] extra=[] skin=monk_4
   ],
   "missing_signs": [],
   "extra_signs": [],
-  "skin_tone_evaluated": "monk_4",
+  "skin_tone_evaluated": "monk_5",
   "plausibility_score_1_to_5": 3,
-  "notes": "The left eyelid droop, pale lips, and yellowing around the eyes are clearly displayed. The skin tone appears slightly lighter than requested."
+  "notes": "The yellowing, pale lips, and drooping left eyelid match well."
 }
