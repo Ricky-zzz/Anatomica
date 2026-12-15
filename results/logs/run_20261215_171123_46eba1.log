@@ -1,0 +1,159 @@
+=== ANATOMICA GENERATION LOG ===
+Run ID      : run_20261215_171123_46eba1
+Timestamp   : 2026-12-15T17:12:49.519888
+Mode        : compare
+Category    : Asymmetric
+LLM/VLM     : gemini-4-neon (temp=0.1)
+Prompt      : adult female with right facial droop and epiphora on the right eye, monk_4
+
+--- Extracted TraitSchema ---
+{
+  "sex": "female",
+  "age": "adult",
+  "age_years": null,
+  "skin_tone": "monk_4",
+  "skin_tone_specified": true,
+  "signs": [
+    {
+      "sign": "facial_droop",
+      "severity": "moderate",
+      "region": "face",
+      "laterality": "right"
+    },
+    {
+      "sign": "epiphora",
+      "severity": "moderate",
+      "region": "eye",
+      "laterality": "right"
+    }
+  ],
+  "custom_cues": [],
+  "mentioned_conditions": [],
+  "parametric_overrides": {},
+  "source": "description",
+  "raw_input": "adult female with right facial droop and epiphora on the right eye, monk_4"
+}
+
+--- Shared Agent Traces ---
+[PARSE] provider=gemini model=gemini-4-neon duration=5126.9ms tokens=1534 first_try=True
+  raw_response: {
+  "sex": "female",
+  "age": "adult",
+  "age_years": null,
+  "skin_tone": "monk_4",
+  "skin_tone_specified": true,
+  "signs": [
+    {
+      "sign": "facial_droop",
+      "severity": "moderate",
+      "region": "face",
+      "laterality": "right"
+    },
+    {
+      "sign": "epiphora",
+      "severity": "moderate",
+      "region": "eye",
+      "laterality": "right"
+    }
+  ],
+  "custom_cues": [],
+  "mentioned_conditions": []
+}
+[EXPAND] provider=skipped model=skipped duration=0.0ms tokens=0 first_try=True
+
+=== ARM1 (Diffusion Image) ===
+Status: success | Error: None
+Metrics: time=59.2s | tokens=7023 | recall=Partial (0/2) | fixes=1
+Diffusion: provider=gemini model=gemini-3.1-flash-lite-image mode=image_edit
+Final Prompt: Edit the patient in image 0 while keeping the exact same person, facial structure, pose, plain light-gray t-shirt, and neutral off-white studio background. Apply these specific visible changes clearly: moderate downward sagging of ONLY the mouth corner and cheek on the left side of the image with a flattened nasolabial fold, keeping the right side of the face normal and symmetric; moderate watery tears overflowing from ONLY the lower eyelid on the left side of the image onto the cheek, keeping the right eye completely dry. Do not alter unaffected facial features or the unaffected side of the face.
+  [Attempt 1] mode=text_to_image file=2026-12-15_171128_adult-female-with-right_attempt1.png render_ms=4154.5 recall=Partial (0/2)
+    prompt: Frontal headshot portrait photograph of an adult female patient with light-medium warm olive-tan complexion (Fitzpatrick skin type III), wearing a plain light-gray crew-neck t-shirt. Plain neutral off-white studio wall background, even soft lighting, centered head-and-shoulders view looking straight at camera. Visible clinical signs: moderate unilateral downward sagging of only the patient's right mouth corner with a flattened right nasolabial fold (on the viewer's left side of the photograph), while the patient's left side of the face retains normal tone (on the viewer's right side); moderate watery tearing overflowing from only the patient's right eye onto the right cheek (on the viewer's left side of the photograph), while the left eye remains dry (on the viewer's right side). Realistic medical reference photography, plain civilian shirt only, no doctor coat, no medical equipment, no unrequested symptoms.
+    verify: present=[] missing=['facial_droop', 'epiphora'] extra=[] skin=monk_4 score=2
+    notes : The tearing appears on the patient's left eye rather than the requested right eye, and right-sided facial droop is not clearly shown. Because the laterality is reversed, this image is clinically misleading.
+    raw   : {
+  "present_signs": [],
+  "missing_signs": [
+    "facial_droop",
+    "epiphora"
+  ],
+  "extra_signs": [],
+  "skin_tone_evaluated": "monk_4",
+  "plausibility_score_1_to_5": 2,
+  "notes": "The tearing appears on the patient's left eye rather than the requested right eye, and right-sided facial droop is not clearly shown. Because the laterality is reversed, this image is clinically misleading."
+}
+  [Attempt 2] mode=image_edit file=2026-12-15_171128_adult-female-with-right.png render_ms=6763.7 recall=Partial (0/2)
+    prompt: Edit the patient in image 0 while keeping the exact same person, facial structure, pose, plain light-gray t-shirt, and neutral off-white studio background. Apply these specific visible changes clearly: moderate downward sagging of ONLY the mouth corner and cheek on the left side of the image with a flattened nasolabial fold, keeping the right side of the face normal and symmetric; moderate watery tears overflowing from ONLY the lower eyelid on the left side of the image onto the cheek, keeping the right eye completely dry. Do not alter unaffected facial features or the unaffected side of the face.
+    verify: present=[] missing=['facial_droop', 'epiphora'] extra=['left_facial_droop', 'left_epiphora'] skin=monk_4 score=2
+    notes : Both the tearing and the facial droop appear on the patient's left side instead of the requested right side. Because the laterality is reversed, the image is clinically misleading.
+    raw   : {
+  "present_signs": [],
+  "missing_signs": [
+    "facial_droop",
+    "epiphora"
+  ],
+  "extra_signs": [
+    "left_facial_droop",
+    "left_epiphora"
+  ],
+  "skin_tone_evaluated": "monk_4",
+  "plausibility_score_1_to_5": 2,
+  "notes": "Both the tearing and the facial droop appear on the patient's left side instead of the requested right side. Because the laterality is reversed, the image is clinically misleading."
+}
+
+=== ARM2 (Parametric 3D) ===
+Status: success | Error: None
+Metrics: time=85.53s | tokens=5076 | recall=Passed (2/2) | fixes=0
+3D Engine: FLAME 2023 Open (flame2023_Open.pkl, CPU) (flame_native=True)
+Parameters:
+{
+  "base_albedo_rgb": [
+    228,
+    184,
+    144
+  ],
+  "material_tints": {
+    "sclera_tint_yellow": 0.0,
+    "skin_tint_yellow": 0.0,
+    "lips_pallor_level": 0.0,
+    "lips_cyanosis_level": 0.0,
+    "cheeks_flush_red": 0.0,
+    "diaphoresis_level": 0.0,
+    "rhinorrhea_level": 0.0,
+    "glassy_eyes_level": 0.0,
+    "epiphora_left": 0.0,
+    "epiphora_right": 0.65
+  },
+  "blendshape_weights": {
+    "ptosis_left": 0.0,
+    "ptosis_right": 0.0,
+    "facial_droop_left": 0.0,
+    "facial_droop_right": 0.65,
+    "periorbital_edema": 0.0
+  },
+  "custom_3d_effects": [],
+  "unsupported_custom_cues": [],
+  "shape_identity_dim": 100,
+  "expression_dim": 50,
+  "demographic": {
+    "sex": "female",
+    "age": "adult"
+  },
+  "age_years": 35.0,
+  "aging_boost": 1.0,
+  "dimorphism_boost": 1.0,
+  "skin_tone_shift": 0.0,
+  "sign_gains": {}
+}
+Verify: present=['facial_droop', 'epiphora'] missing=[] extra=[] skin=monk_4 score=3
+  notes : The adult female model clearly displays right facial droop and right eye tearing with an accurate skin tone match.
+  raw   : {
+  "present_signs": [
+    "facial_droop",
+    "epiphora"
+  ],
+  "missing_signs": [],
+  "extra_signs": [],
+  "skin_tone_evaluated": "monk_4",
+  "plausibility_score_1_to_5": 3,
+  "notes": "The adult female model clearly displays right facial droop and right eye tearing with an accurate skin tone match."
+}
