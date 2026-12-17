@@ -59,6 +59,7 @@ class Settings(BaseSettings):
 
     # 3D Asset Configuration (Arm 2)
     arm2_engine: str = Field(default="v1", validation_alias="ARM2_ENGINE")
+    skin_texture_size: int = Field(default=1024, validation_alias="SKIN_TEXTURE_SIZE")
     flame_model_path: Path = BASE_DIR / "assets" / "flame" / "flame2023.pkl"
     default_skin_tone: str = Field(default="monk_4", validation_alias="DEFAULT_SKIN_TONE")
     max_edit_loops: int = Field(default=1, validation_alias="MAX_EDIT_LOOPS")
@@ -78,6 +79,13 @@ class Settings(BaseSettings):
         if normalized not in {"v1", "v2"}:
             raise ValueError(f"Unsupported ARM2_ENGINE '{value}'. Expected 'v1' or 'v2'.")
         return normalized
+
+    @field_validator("skin_texture_size")
+    @classmethod
+    def _validate_skin_texture_size(cls, value: int) -> int:
+        if int(value) not in {512, 1024, 2048}:
+            raise ValueError(f"Unsupported SKIN_TEXTURE_SIZE '{value}'. Expected 512, 1024, or 2048.")
+        return int(value)
 
     model_config = SettingsConfigDict(
         env_file=str(BASE_DIR / ".env"),

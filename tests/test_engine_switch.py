@@ -55,7 +55,7 @@ def test_create_parametric_renderer_and_pipeline_wiring():
     assert isinstance(pipe_v2.parametric_renderer, ParametricRenderer)
 
 
-def test_v1_frozen_byte_for_byte_reproducibility(tmp_path):
+def test_v1_and_v2_determinism_and_v2_upgrade(tmp_path):
     schema = TraitSchema(
         sex=Sex.FEMALE,
         age=AgeGroup.ADULT,
@@ -79,23 +79,33 @@ def test_v1_frozen_byte_for_byte_reproducibility(tmp_path):
         raw_input="adult female with right facial droop and jaundice, monk_4",
     )
 
-    out_v1 = tmp_path / "v1" / "case.png"
-    out_v2 = tmp_path / "v2" / "case.png"
-    res_v1 = ParametricV1Renderer().render(schema, out_v1)
-    res_v2 = ParametricRenderer().render(schema, out_v2)
+    out_v1_a = tmp_path / "v1_a" / "case.png"
+    out_v1_b = tmp_path / "v1_b" / "case.png"
+    out_v2_a = tmp_path / "v2_a" / "case.png"
+    out_v2_b = tmp_path / "v2_b" / "case.png"
 
-    assert res_v1.error is None
-    assert res_v2.error is None
-    assert out_v1.exists() and out_v2.exists()
+    res_v1_a = ParametricV1Renderer().render(schema, out_v1_a)
+    res_v1_b = ParametricV1Renderer().render(schema, out_v1_b)
+    res_v2_a = ParametricRenderer().render(schema, out_v2_a)
+    res_v2_b = ParametricRenderer().render(schema, out_v2_b)
 
-    glb_v1 = out_v1.with_suffix(".glb")
-    glb_v2 = out_v2.with_suffix(".glb")
-    assert glb_v1.exists() and glb_v2.exists()
+    for res in (res_v1_a, res_v1_b, res_v2_a, res_v2_b):
+        assert res.error is None
+        assert res.image_path.exists()
+        assert res.image_path.with_suffix(".glb").exists()
+
+    # Frozen v1 determinism & v2 determinism
+    assert _sha256(out_v1_a) == _sha256(out_v1_b)
+    assert _sha256(out_v1_a.with_suffix(".glb")) == _sha256(out_v1_b.with_suffix(".glb"))
+    assert _sha256(out_v2_a) == _sha256(out_v2_b)
+    assert _sha256(out_v2_a.with_suffix(".glb")) == _sha256(out_v2_b.with_suffix(".glb"))
 
     flame_open = Path("assets/flame/flame2023_Open.pkl")
     if flame_open.exists():
-        assert res_v1.metadata.get("is_flame_native") is True
-        assert res_v2.metadata.get("is_flame_native") is True
-
-    assert _sha256(out_v1) == _sha256(out_v2)
-    assert _sha256(glb_v1) == _sha256(glb_v2)
+        assert res_v1_a.metadata.get("is_flame_native") is True
+        assert res_v2_a.metadata.get("is_flame_native") is True
+        assert res_v2_a.metadata.get("subdiv_applied") is True
+        assert res_v2_a.metadata.get("has_uv") is True
+        assert res_v2_a.metadata.get("head_vertices", 0) >= 20000
+        assert res_v2_a.metadata.get("head_faces") == 39904
+        assert _sha256(out_v1_a.with_suffix(".glb")) != _sha256(out_v2_a.with_suffix(".glb"))

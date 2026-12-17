@@ -20,6 +20,11 @@ assets/flame/*.npz
 assets/flame/*.obj
 assets/third_party/*
 !assets/third_party/.gitkeep
+assets/skin/*.png
+assets/skin/*.npz
+assets/skin/masks/*
+assets/skin/wrinkles/*
+!assets/skin/.gitkeep
 
 # Keep directories but not generated outputs in Git
 results/arm1/*

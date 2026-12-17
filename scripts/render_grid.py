@@ -46,6 +46,8 @@ ARCHETYPES: List[Tuple[str, Sex, AgeGroup, float]] = [
     ("infant_neutral", Sex.FEMALE, AgeGroup.INFANT, 0.8),
     ("child_female", Sex.FEMALE, AgeGroup.CHILD, 7.0),
     ("child_male", Sex.MALE, AgeGroup.CHILD, 7.0),
+    ("adolescent_female", Sex.FEMALE, AgeGroup.ADOLESCENT, 15.0),
+    ("adolescent_male", Sex.MALE, AgeGroup.ADOLESCENT, 15.0),
     ("adult_female", Sex.FEMALE, AgeGroup.ADULT, 35.0),
     ("adult_male", Sex.MALE, AgeGroup.ADULT, 35.0),
     ("geriatric_female", Sex.FEMALE, AgeGroup.GERIATRIC, 76.0),
@@ -291,7 +293,7 @@ def run_slices(
     manifest = _summarize_manifest(engine, "slices", timestamp, records)
     sheet_path = _stitch_sections_contact_sheet(
         sections=[
-            ("1. Archetypes (7 @ monk_4, neutral)", archetype_tiles, 7),
+            ("1. Archetypes (9 @ monk_4, neutral)", archetype_tiles, 5),
             ("2. Clinical Signs (11 @ adult_female, monk_4)", sign_tiles, 6),
             ("3. Monk Scale Calibration (4 tones x neutral/jaundice @ adult_female)", monk_tiles, 4),
         ],

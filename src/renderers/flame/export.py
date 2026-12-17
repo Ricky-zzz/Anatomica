@@ -1,0 +1,374 @@
+"""glTF / trimesh export, UV seam splitting, neck cap, and offscreen rendering helpers."""
+
+from __future__ import annotations
+
+import logging
+from pathlib import Path
+from typing import Any, Dict, Optional, Tuple
+
+import numpy as np
+from PIL import Image, ImageDraw
+
+from src.schema.trait_schema import TraitSchema
+
+logger = logging.getLogger(__name__)
+
+
+def split_mesh_on_uv_seams_indices(
+    faces: np.ndarray,
+    vt: np.ndarray,
+    ft: np.ndarray,
+) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Precompute UV-seam vertex split mapping from (faces, vt, ft).
+
+    Returns:
+        split_v_idx: (N_split,) int64 mapping each exported vertex to its source vertex index.
+        split_uv:    (N_split, 2) float64 UV coordinates per exported vertex.
+        split_faces: (F, 3) int64 re-indexed triangle array.
+    """
+    faces = np.asarray(faces, dtype=np.int64)
+    vt = np.asarray(vt, dtype=np.float64)
+    ft = np.asarray(ft, dtype=np.int64)
+    if faces.shape != ft.shape:
+        raise ValueError(f"faces shape {faces.shape} does not match ft shape {ft.shape}")
+
+    v_flat = faces.ravel()
+    t_flat = ft.ravel()
+    # Pack (vi, ti) pairs into 64-bit keys for deterministic vectorized deduplication
+    max_t = int(t_flat.max()) + 1 if len(t_flat) else 1
+    pair_keys = v_flat * max_t + t_flat
+    _, first_occ, inverse = np.unique(pair_keys, return_index=True, return_inverse=True)
+    # Sort by first appearance so vertex order stays close to original mesh order
+    order = np.argsort(first_occ)
+    inv_remap = np.empty(len(order), dtype=np.int64)
+    inv_remap[order] = np.arange(len(order), dtype=np.int64)
+
+    ordered_occ = first_occ[order]
+    split_v_idx = v_flat[ordered_occ].astype(np.int64)
+    split_uv = vt[t_flat[ordered_occ]].astype(np.float64)
+    split_faces = inv_remap[inverse].reshape(-1, 3).astype(np.int64)
+    return split_v_idx, split_uv, split_faces
+
+
+def split_mesh_on_uv_seams(
+    verts: np.ndarray,
+    faces: np.ndarray,
+    vt: np.ndarray,
+    ft: np.ndarray,
+    v_colors: Optional[np.ndarray] = None,
+) -> Tuple[np.ndarray, np.ndarray, np.ndarray, Optional[np.ndarray]]:
+    """Split mesh vertices across UV seams so every corner has a unique (pos, uv)."""
+    split_v_idx, split_uv, split_faces = split_mesh_on_uv_seams_indices(faces, vt, ft)
+    verts_out = verts[split_v_idx]
+    colors_out = v_colors[split_v_idx] if v_colors is not None else None
+    return verts_out, split_faces, split_uv, colors_out
+
+
+def build_neck_cap_mesh(
+    verts: np.ndarray,
+    faces: np.ndarray,
+    skin_rgb: np.ndarray,
+) -> Optional[Any]:
+    """Build a standalone cap mesh closing the open bottom neck loop."""
+    import trimesh
+
+    tmp = trimesh.Trimesh(vertices=verts, faces=faces, process=False)
+    single_rows = trimesh.grouping.group_rows(tmp.edges_sorted, require_count=1)
+    if len(single_rows) == 0:
+        return None
+
+    b_edges = tmp.edges_sorted[single_rows]
+    neck_edges = [e for e in b_edges if verts[e[0], 1] < -0.5 and verts[e[1], 1] < -0.5]
+    if not neck_edges:
+        return None
+
+    loop_verts = np.unique(np.asarray(neck_edges).ravel())
+    cap_center = verts[loop_verts].mean(axis=0)
+    cap_center[1] -= 0.02
+
+    # Build compact local cap mesh (avoid mutating head vertex/face topology)
+    local_verts = np.vstack([verts[loop_verts], cap_center[None, :]])
+    v_to_local = {int(v_id): idx for idx, v_id in enumerate(loop_verts)}
+    cap_local_idx = len(loop_verts)
+
+    cap_faces = []
+    for a, b in neck_edges:
+        la, lb = v_to_local[int(a)], v_to_local[int(b)]
+        va, vb = local_verts[la], local_verts[lb]
+        normal = np.cross(vb - va, cap_center - va)
+        if normal[1] <= 0:
+            cap_faces.append([la, lb, cap_local_idx])
+        else:
+            cap_faces.append([lb, la, cap_local_idx])
+
+    cap_mesh = trimesh.Trimesh(
+        vertices=local_verts,
+        faces=np.asarray(cap_faces, dtype=np.int64),
+        process=False,
+    )
+    cap_color = np.append(np.asarray(skin_rgb, dtype=np.float64) * 0.88, 255.0)
+    cap_mesh.visual.vertex_colors = np.tile(
+        np.clip(cap_color, 0, 255).astype(np.uint8),
+        (len(local_verts), 1),
+    )
+    return cap_mesh
+
+
+def build_head_trimesh(
+    verts_export: np.ndarray,
+    faces_export: np.ndarray,
+    uv_export: Optional[np.ndarray],
+    colors_export: Optional[np.ndarray] = None,
+    pbr_material: Optional[Any] = None,
+) -> Any:
+    """Create the FLAME head Trimesh with process=False, UVs (TEXCOORD_0), and optional COLOR_0."""
+    import trimesh
+    from trimesh.visual import TextureVisuals
+    from trimesh.visual.material import PBRMaterial
+
+    mesh = trimesh.Trimesh(vertices=verts_export, faces=faces_export, process=False)
+    if uv_export is not None:
+        mat = pbr_material or PBRMaterial(
+            baseColorFactor=[1.0, 1.0, 1.0, 1.0],
+            metallicFactor=0.0,
+            roughnessFactor=0.85,
+        )
+        mesh.visual = TextureVisuals(uv=np.asarray(uv_export, dtype=np.float64), material=mat)
+        if colors_export is not None:
+            rgba_f = (np.clip(colors_export, 0.0, 255.0) / 255.0).astype(np.float32)
+            mesh.vertex_attributes["COLOR_0"] = rgba_f
+    elif colors_export is not None:
+        mesh.visual.vertex_colors = np.clip(colors_export, 0, 255).astype(np.uint8)
+    return mesh
+
+
+def look_at_pose(
+    eye: Tuple[float, float, float],
+    target: Tuple[float, float, float] = (0.0, 0.0, 0.0),
+) -> np.ndarray:
+    """Build a 4x4 camera/light pose matrix looking from eye toward target along -Z."""
+    eye_v = np.asarray(eye, dtype=np.float64)
+    fwd = np.asarray(target, dtype=np.float64) - eye_v
+    fwd /= max(np.linalg.norm(fwd), 1e-6)
+    up_ref = np.array([0.0, 1.0, 0.0], dtype=np.float64)
+    right = np.cross(fwd, up_ref)
+    if np.linalg.norm(right) < 1e-6:
+        right = np.array([1.0, 0.0, 0.0], dtype=np.float64)
+    else:
+        right /= np.linalg.norm(right)
+    up = np.cross(right, fwd)
+    pose = np.eye(4, dtype=np.float64)
+    pose[:3, 0] = right
+    pose[:3, 1] = up
+    pose[:3, 2] = -fwd
+    pose[:3, 3] = eye_v
+    return pose
+
+
+def _extract_rgba_colors(geom: Any) -> Optional[np.ndarray]:
+    """Resolve uint8 RGBA vertex colors from either visual.vertex_colors or vertex_attributes['COLOR_0']."""
+    v_attrs = getattr(geom, "vertex_attributes", None) or {}
+    color_key = "COLOR_0" if "COLOR_0" in v_attrs else ("_COLOR_0" if "_COLOR_0" in v_attrs else None)
+    if color_key is not None:
+        arr = np.asarray(v_attrs[color_key], dtype=np.float64)
+        if arr.max() <= 1.05:
+            arr = arr * 255.0
+        if arr.shape[1] == 3:
+            alpha = np.full((len(arr), 1), 255.0)
+            arr = np.hstack([arr, alpha])
+        return np.clip(arr, 0, 255).astype(np.uint8)
+    try:
+        vc = np.asarray(geom.visual.vertex_colors)
+        if len(vc) == len(geom.vertices):
+            return vc.astype(np.uint8)
+    except Exception:
+        pass
+    # Sample baseColorTexture at vertex UVs for CPU fallback when PBR texture is attached
+    mat = getattr(geom.visual, "material", None)
+    base_tex = getattr(mat, "baseColorTexture", None)
+    uv = getattr(geom.visual, "uv", None)
+    if base_tex is not None and uv is not None and len(uv) == len(geom.vertices):
+        tex_arr = np.asarray(base_tex.convert("RGBA"), dtype=np.uint8)
+        h, w = tex_arr.shape[:2]
+        px = np.clip(np.round(uv[:, 0] * (w - 1)).astype(np.int64), 0, w - 1)
+        py = np.clip(np.round((1.0 - uv[:, 1]) * (h - 1)).astype(np.int64), 0, h - 1)
+        return tex_arr[py, px]
+    return None
+
+
+def _to_pyrender_ready_trimesh(geom: Any) -> Any:
+    """Ensure pyrender gets vertex colors when TextureVisuals has no baseColorTexture yet."""
+    import trimesh
+
+    mat = getattr(geom.visual, "material", None)
+    has_base_tex = getattr(mat, "baseColorTexture", None) is not None
+    if has_base_tex:
+        return geom
+    v_attrs = getattr(geom, "vertex_attributes", None) or {}
+    if "COLOR_0" in v_attrs:
+        rgba = _extract_rgba_colors(geom)
+        if rgba is not None:
+            tmp = trimesh.Trimesh(vertices=geom.vertices, faces=geom.faces, process=False)
+            tmp.visual.vertex_colors = rgba
+            return tmp
+    return geom
+
+
+def render_scene_offscreen(trimesh_scene: Any, output_path: Path) -> None:
+    """Frontal clinical render: smooth pyrender path with CPU smooth-shader fallback (no GPU)."""
+    try:
+        import pyrender
+
+        has_pbr_tex = any(
+            getattr(getattr(g.visual, "material", None), "baseColorTexture", None) is not None
+            for g in trimesh_scene.geometry.values()
+        )
+        amb = [0.16, 0.155, 0.155] if has_pbr_tex else [0.24, 0.23, 0.23]
+        py_scene = pyrender.Scene(bg_color=[244, 246, 250, 255], ambient_light=amb)
+
+        for name, geom in trimesh_scene.geometry.items():
+            render_geom = _to_pyrender_ready_trimesh(geom)
+            py_mesh = pyrender.Mesh.from_trimesh(render_geom, smooth=True)
+            py_scene.add(py_mesh, name=name)
+
+        camera = pyrender.PerspectiveCamera(yfov=np.pi / 4.2, aspectRatio=1.0)
+        camera_pose = np.eye(4)
+        camera_pose[:3, 3] = [0.0, -0.04, 3.15]
+        py_scene.add(camera, pose=camera_pose)
+
+        key_i = 1.78 if has_pbr_tex else 1.05
+        fill_i = 0.78 if has_pbr_tex else 0.45
+        rim_i = 0.40 if has_pbr_tex else 0.35
+
+        key_pose = look_at_pose((1.4, 1.1, 3.0), (0.0, 0.0, 0.1))
+        py_scene.add(pyrender.DirectionalLight(color=[1.0, 0.98, 0.94], intensity=key_i), pose=key_pose)
+
+        fill_pose = look_at_pose((-1.6, 0.35, 2.8), (0.0, 0.0, 0.1))
+        py_scene.add(pyrender.DirectionalLight(color=[0.96, 0.97, 1.0], intensity=fill_i), pose=fill_pose)
+
+        rim_pose = look_at_pose((0.2, 2.2, 1.2), (0.0, 0.1, 0.0))
+        py_scene.add(pyrender.DirectionalLight(color=[1.0, 1.0, 1.0], intensity=rim_i), pose=rim_pose)
+
+        r = pyrender.OffscreenRenderer(512, 512)
+        try:
+            color, _ = r.render(py_scene)
+        finally:
+            r.delete()
+
+        img = Image.fromarray(color)
+        img.save(output_path, "PNG")
+        return
+    except Exception as exc:
+        logger.warning(f"pyrender offscreen failed ({exc}); using CPU smooth-shader fallback.")
+        render_cpu_smooth(trimesh_scene, output_path)
+
+
+def render_cpu_smooth(trimesh_scene: Any, output_path: Path, size: int = 512) -> None:
+    """Pure-NumPy smooth vertex-normal + Blinn-Phong Z-buffer rasterizer (CPU-only fallback)."""
+    import trimesh
+
+    all_v, all_f, all_c = [], [], []
+    offset = 0
+    for _name, geom in trimesh_scene.geometry.items():
+        if not isinstance(geom, trimesh.Trimesh):
+            continue
+        v = np.asarray(geom.vertices, dtype=np.float64)
+        f = np.asarray(geom.faces, dtype=np.int64)
+        rgba = _extract_rgba_colors(geom)
+        c = rgba[:, :3].astype(np.float64) if rgba is not None else np.full((len(v), 3), 200.0)
+        all_v.append(v)
+        all_f.append(f + offset)
+        all_c.append(c)
+        offset += len(v)
+    if not all_v:
+        raise RuntimeError("CPU fallback: empty scene")
+    V = np.vstack(all_v)
+    F = np.vstack(all_f)
+    C = np.vstack(all_c) / 255.0
+
+    eye = np.array([0.0, -0.04, 3.15])
+    focal = (size * 0.5) / np.tan((np.pi / 4.2) * 0.5)
+    rel = V - eye
+    depth = np.maximum(-rel[:, 2], 1e-6)
+    px = (rel[:, 0] / depth * focal + size * 0.5).astype(np.float64)
+    py = (-rel[:, 1] / depth * focal + size * 0.5).astype(np.float64)
+
+    N = np.zeros_like(V)
+    v0, v1, v2 = V[F[:, 0]], V[F[:, 1]], V[F[:, 2]]
+    fn = np.cross(v1 - v0, v2 - v0)
+    area = np.linalg.norm(fn, axis=1, keepdims=True)
+    fn /= np.maximum(area, 1e-12)
+    for k in range(3):
+        np.add.at(N, F[:, k], fn * area.ravel()[:, None])
+    N /= np.maximum(np.linalg.norm(N, axis=1, keepdims=True), 1e-12)
+
+    key_d = np.array([0.42, 0.35, -0.93]); key_d /= np.linalg.norm(key_d)
+    fill_d = np.array([-0.5, 0.12, -0.86]); fill_d /= np.linalg.norm(fill_d)
+    rim_d = np.array([0.06, 0.7, -0.71]); rim_d /= np.linalg.norm(rim_d)
+    view_d = np.array([0.0, 0.0, -1.0])
+    n_dot_k = np.clip(N @ key_d * -1.0, 0.0, 1.0)
+    n_dot_f = np.clip(N @ fill_d * -1.0, 0.0, 1.0)
+    n_dot_r = np.clip(N @ rim_d * -1.0, 0.0, 1.0)
+    diffuse = 0.26 + 0.48 * n_dot_k + 0.18 * n_dot_f + 0.12 * n_dot_r
+    half_v = (key_d * -1.0 + view_d * -1.0)
+    half_v /= max(np.linalg.norm(half_v), 1e-6)
+    spec = np.clip(N @ half_v, 0.0, 1.0) ** 42.0
+    wet = np.clip((C.mean(axis=1) - 0.72) / 0.28, 0.0, 1.0)
+    shaded = C * diffuse[:, None] + (0.10 + 0.55 * wet)[:, None] * spec[:, None]
+    shaded = np.clip(shaded, 0.0, 1.0)
+
+    img = np.full((size, size, 3), 244.0 / 255.0)
+    zbuf = np.full((size, size), np.inf)
+    tri_px = px[F]
+    tri_py = py[F]
+    z_tri = depth[F].mean(axis=1)
+    order = np.argsort(z_tri)[::-1]
+    for ti in order:
+        xs = tri_px[ti]; ys = tri_py[ti]
+        minx, maxx = int(max(np.floor(xs.min()), 0)), int(min(np.ceil(xs.max()), size - 1))
+        miny, maxy = int(max(np.floor(ys.min()), 0)), int(min(np.ceil(ys.max()), size - 1))
+        if maxx < minx or maxy < miny:
+            continue
+        denom = ((ys[1] - ys[2]) * (xs[0] - xs[2]) + (xs[2] - xs[1]) * (ys[0] - ys[2]))
+        if abs(denom) < 1e-9:
+            continue
+        gx, gy = np.meshgrid(np.arange(minx, maxx + 1), np.arange(miny, maxy + 1))
+        w0 = ((ys[1] - ys[2]) * (gx - xs[2]) + (xs[2] - xs[1]) * (gy - ys[2])) / denom
+        w1 = ((ys[2] - ys[0]) * (gx - xs[2]) + (xs[0] - xs[2]) * (gy - ys[2])) / denom
+        w2 = 1.0 - w0 - w1
+        inside = (w0 >= -0.02) & (w1 >= -0.02) & (w2 >= -0.02)
+        if not np.any(inside):
+            continue
+        z = w0 * depth[F[ti, 0]] + w1 * depth[F[ti, 1]] + w2 * depth[F[ti, 2]]
+        sub = zbuf[miny:maxy + 1, minx:maxx + 1]
+        upd = inside & (z < sub)
+        if not np.any(upd):
+            continue
+        col = w0[..., None] * shaded[F[ti, 0]] + w1[..., None] * shaded[F[ti, 1]] + w2[..., None] * shaded[F[ti, 2]]
+        region = img[miny:maxy + 1, minx:maxx + 1]
+        region[upd] = col[upd]
+        sub[upd] = z[upd]
+
+    Image.fromarray((img * 255.0).astype(np.uint8)).save(output_path, "PNG")
+
+
+def render_schematic_mesh(schema: TraitSchema, params: Dict[str, Any], output_path: Path) -> None:
+    """Fallback schematic diagram if OpenGL offscreen context is unavailable."""
+    img = Image.new("RGB", (512, 512), color=(20, 24, 30))
+    draw = ImageDraw.Draw(img)
+
+    draw.rectangle([(20, 20), (492, 492)], outline=(50, 180, 120), width=3)
+    draw.text((40, 40), "ARM 2: PARAMETRIC 3D (SCHEMATIC FALLBACK)", fill=(50, 220, 150))
+    draw.text((40, 80), f"Skin Base: {schema.skin_tone.value} RGB: {params['base_albedo_rgb']}", fill=(200, 200, 200))
+
+    draw.ellipse([(156, 110), (356, 380)], outline=(80, 120, 160), width=2)
+    draw.line([(190, 210), (240, 210)], fill=(120, 180, 240), width=2)
+    draw.line([(270, 210), (320, 210)], fill=(120, 180, 240), width=2)
+    draw.line([(220, 310), (290, 310)], fill=(120, 180, 240), width=2)
+
+    y = 390
+    active_tints = [f"{k}={v:.2f}" for k, v in params["material_tints"].items() if v > 0]
+    active_shapes = [f"{k}={v:.2f}" for k, v in params["blendshape_weights"].items() if v > 0]
+    draw.text((40, y), f"Tints: {', '.join(active_tints) or 'none'}", fill=(240, 240, 180))
+    draw.text((40, y + 22), f"Blendshapes: {', '.join(active_shapes) or 'none'}", fill=(180, 240, 240))
+    img.save(output_path, "PNG")
