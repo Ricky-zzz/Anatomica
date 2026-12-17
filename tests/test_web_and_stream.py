@@ -86,8 +86,8 @@ def test_stream_compare_and_web_endpoints(tmp_path, monkeypatch):
     assert "confirmDeleteRun" in html_resp.text
     assert "confirmClearAll" in html_resp.text
     assert "delete-modal" in html_resp.text
-    assert 'id="nav-library" class="nav-btn' in html_resp.text
-    assert 'id="nav-insights" class="nav-btn' in html_resp.text
+    assert 'id="nav-library" data-nav="library" class="nav-item"' in html_resp.text
+    assert 'id="nav-insights" data-nav="insights" class="nav-item"' in html_resp.text
     assert "insights-kpi-grid" in html_resp.text
     assert "insights-sign-tbody" in html_resp.text
 

@@ -138,6 +138,7 @@ def get_config():
             and is_configured_secret(settings.cloudflare_api_token)
         ),
         "gemini_configured": is_configured_secret(settings.gemini_api_key),
+        "arm2_engine": settings.arm2_engine,
         "flame_native": flame_exists,
         "models": get_available_llm_models(),
         "image_models": DEFAULT_IMAGE_MODELS,

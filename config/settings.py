@@ -1,5 +1,5 @@
 from pathlib import Path
-from pydantic import Field
+from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -58,6 +58,7 @@ class Settings(BaseSettings):
     )
 
     # 3D Asset Configuration (Arm 2)
+    arm2_engine: str = Field(default="v1", validation_alias="ARM2_ENGINE")
     flame_model_path: Path = BASE_DIR / "assets" / "flame" / "flame2023.pkl"
     default_skin_tone: str = Field(default="monk_4", validation_alias="DEFAULT_SKIN_TONE")
     max_edit_loops: int = Field(default=1, validation_alias="MAX_EDIT_LOOPS")
@@ -69,6 +70,14 @@ class Settings(BaseSettings):
     arm2_dir: Path = BASE_DIR / "results" / "arm2"
     assets_dir: Path = BASE_DIR / "assets"
     signs_catalog_path: Path = BASE_DIR / "config" / "signs.json"
+
+    @field_validator("arm2_engine")
+    @classmethod
+    def _validate_arm2_engine(cls, value: str) -> str:
+        normalized = (value or "").strip().lower()
+        if normalized not in {"v1", "v2"}:
+            raise ValueError(f"Unsupported ARM2_ENGINE '{value}'. Expected 'v1' or 'v2'.")
+        return normalized
 
     model_config = SettingsConfigDict(
         env_file=str(BASE_DIR / ".env"),

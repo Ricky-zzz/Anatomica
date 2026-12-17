@@ -24,10 +24,13 @@ results/arm1/*
 results/arm2/*
 results/runs/*
 results/logs/*
+results/grids/*
+results/cache/*
 !results/arm1/.gitkeep
 !results/arm2/.gitkeep
 !results/runs/.gitkeep
 !results/logs/.gitkeep
+!results/grids/.gitkeep
 !assets/flame/.gitkeep
 
 # IDE / OS

@@ -13,8 +13,8 @@ from config.settings import is_configured_secret, settings
 from src.agents.expander import ExpanderAgent
 from src.agents.parser import ParserAgent
 from src.agents.verifier import VerifierAgent
+from src.renderers import create_parametric_renderer
 from src.renderers.diffusion import DiffusionRenderer
-from src.renderers.parametric import ParametricRenderer
 from src.schema.trait_schema import TraitSchema
 from src.utils.audit import save_audit_log, save_run_log
 from src.utils.naming import generate_result_filename
@@ -171,7 +171,12 @@ def _nudge_arm2_params(
 class GenerationPipeline:
     """The fixed comparative pipeline: parse -> expand -> render -> verify -> audit."""
 
-    def __init__(self, api_key: Optional[str] = None, offline: bool = False):
+    def __init__(
+        self,
+        api_key: Optional[str] = None,
+        offline: bool = False,
+        arm2_engine: Optional[str] = None,
+    ):
         llm_provider = "offline" if offline else settings.llm_provider
         vlm_provider = "offline" if offline else settings.vlm_provider
         image_provider = "offline" if offline else settings.image_provider
@@ -180,7 +185,8 @@ class GenerationPipeline:
         self.expander = ExpanderAgent(api_key=api_key, provider=llm_provider)
         self.verifier = VerifierAgent(api_key=api_key, provider=vlm_provider)
         self.diffusion_renderer = DiffusionRenderer(provider=image_provider)
-        self.parametric_renderer = ParametricRenderer()
+        self.arm2_engine = (arm2_engine or settings.arm2_engine or "v1").strip().lower()
+        self.parametric_renderer = create_parametric_renderer(engine=self.arm2_engine)
 
     def parse_input(self, text: str) -> TraitSchema:
         """Step 1: Parse natural text to clinical trait schema."""
