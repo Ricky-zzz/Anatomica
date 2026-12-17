@@ -2,16 +2,154 @@
 
 from __future__ import annotations
 
+import json
 import logging
 from pathlib import Path
+import struct
 from typing import Any, Dict, Optional, Tuple
 
 import numpy as np
 from PIL import Image, ImageDraw
 
+from config.settings import settings
 from src.schema.trait_schema import TraitSchema
 
 logger = logging.getLogger(__name__)
+
+GLB_MAGIC = b"glTF"
+GLB_VERSION = 2
+GLB_CHUNK_JSON = 0x4E4F534A
+GLB_CHUNK_BIN = 0x004E4942
+
+
+def _json_safe(obj: Any) -> Any:
+    """Recursively convert metadata values to JSON-serializable Python types."""
+    if obj is None or isinstance(obj, (str, int, float, bool)):
+        return obj
+    if isinstance(obj, Path):
+        return str(obj)
+    if isinstance(obj, np.generic):
+        return obj.item()
+    if isinstance(obj, np.ndarray):
+        return obj.tolist()
+    if isinstance(obj, dict):
+        return {str(k): _json_safe(v) for k, v in obj.items()}
+    if isinstance(obj, (list, tuple)):
+        return [_json_safe(v) for v in obj]
+    return str(obj)
+
+
+def read_glb_json(glb_path: Path) -> Dict[str, Any]:
+    """Read and parse the JSON chunk (chunk 0) of a GLB 2.0 binary."""
+    data = Path(glb_path).read_bytes()
+    if len(data) < 20 or data[:4] != GLB_MAGIC:
+        raise ValueError(f"Invalid GLB header in {glb_path}")
+    version, total_len = struct.unpack_from("<II", data, 4)
+    if version != GLB_VERSION or total_len > len(data):
+        raise ValueError(f"Unsupported or truncated GLB v{version} in {glb_path}")
+    chunk_len, chunk_type = struct.unpack_from("<II", data, 12)
+    if chunk_type != GLB_CHUNK_JSON:
+        raise ValueError(f"First GLB chunk is not JSON in {glb_path}")
+    return json.loads(data[20 : 20 + chunk_len].decode("utf-8"))
+
+
+def export_glb_with_extras(
+    trimesh_scene: Any,
+    glb_path: Path,
+    asset_extras: Optional[Dict[str, Any]] = None,
+) -> bytes:
+    """Export a trimesh Scene to GLB 2.0 and inject node/material/asset glTF extras.
+
+    trimesh's GLTF exporter omits custom ``mesh.metadata`` fields such as
+    ``anatomica_material``. Patching chunk 0 JSON directly preserves all
+    embedded textures, accessors, and binary buffer views untouched.
+    """
+    raw = bytes(trimesh_scene.export(file_type="glb"))
+    if len(raw) < 20 or raw[:4] != GLB_MAGIC:
+        raise ValueError("trimesh.Scene.export did not produce a valid GLB 2.0 stream")
+
+    chunk0_len, chunk0_type = struct.unpack_from("<II", raw, 12)
+    if chunk0_type != GLB_CHUNK_JSON:
+        raise ValueError("Expected GLB JSON chunk at offset 12")
+
+    gltf_json = json.loads(raw[20 : 20 + chunk0_len].decode("utf-8"))
+    trailing_chunks = raw[20 + chunk0_len :]
+
+    # Build metadata lookup by both scene node name and geometry name
+    meta_by_name: Dict[str, Dict[str, Any]] = {}
+    for geom_name, geom in (getattr(trimesh_scene, "geometry", None) or {}).items():
+        md = getattr(geom, "metadata", None)
+        if isinstance(md, dict) and md:
+            safe_md = {
+                str(k): _json_safe(v)
+                for k, v in md.items()
+                if not str(k).startswith("_") and k != "file_path"
+            }
+            if safe_md:
+                meta_by_name[str(geom_name)] = safe_md
+
+    graph = getattr(trimesh_scene, "graph", None)
+    if graph is not None:
+        for node_name in list(getattr(graph, "nodes_geometry", [])):
+            try:
+                _, geom_name = graph[node_name]
+                if str(geom_name) in meta_by_name and str(node_name) not in meta_by_name:
+                    meta_by_name[str(node_name)] = dict(meta_by_name[str(geom_name)])
+            except Exception:
+                continue
+
+    meshes = gltf_json.get("meshes") or []
+    materials = gltf_json.get("materials") or []
+    mat_tags: Dict[int, set[str]] = {}
+
+    for node in gltf_json.get("nodes") or []:
+        node_name = str(node.get("name") or "")
+        mesh_idx = node.get("mesh")
+        mesh_name = (
+            str(meshes[mesh_idx].get("name") or "")
+            if isinstance(mesh_idx, int) and 0 <= mesh_idx < len(meshes)
+            else ""
+        )
+        extras = meta_by_name.get(node_name) or meta_by_name.get(mesh_name)
+        if extras:
+            merged = dict(node.get("extras") or {})
+            merged.update(extras)
+            node["extras"] = merged
+            tag = merged.get("anatomica_material")
+            if tag and isinstance(mesh_idx, int) and 0 <= mesh_idx < len(meshes):
+                for prim in meshes[mesh_idx].get("primitives") or []:
+                    m_idx = prim.get("material")
+                    if isinstance(m_idx, int) and 0 <= m_idx < len(materials):
+                        mat_tags.setdefault(m_idx, set()).add(str(tag))
+
+    # Mirror unambiguous material tags onto materials[m_idx].extras as well
+    for m_idx, tags in mat_tags.items():
+        if len(tags) == 1:
+            mat_obj = materials[m_idx]
+            mat_extras = dict(mat_obj.get("extras") or {})
+            mat_extras["anatomica_material"] = next(iter(tags))
+            mat_obj["extras"] = mat_extras
+
+    if asset_extras:
+        asset_obj = gltf_json.setdefault("asset", {})
+        cur_asset_extras = dict(asset_obj.get("extras") or {})
+        cur_asset_extras.update(_json_safe(asset_extras))
+        asset_obj["extras"] = cur_asset_extras
+
+    json_bytes = json.dumps(gltf_json, separators=(",", ":"), sort_keys=True).encode("utf-8")
+    pad_len = (4 - (len(json_bytes) % 4)) % 4
+    if pad_len:
+        json_bytes += b" " * pad_len
+
+    total_len = 12 + 8 + len(json_bytes) + len(trailing_chunks)
+    header = struct.pack("<III", int.from_bytes(GLB_MAGIC, "little"), GLB_VERSION, total_len)
+    chunk0_hdr = struct.pack("<II", len(json_bytes), GLB_CHUNK_JSON)
+    patched = header + chunk0_hdr + json_bytes + trailing_chunks
+
+    glb_path = Path(glb_path)
+    glb_path.parent.mkdir(parents=True, exist_ok=True)
+    glb_path.write_bytes(patched)
+    return patched
 
 
 def split_mesh_on_uv_seams_indices(
@@ -270,23 +408,48 @@ def _build_pyrender_scene(
     return py_scene
 
 
-def render_scene_offscreen(trimesh_scene: Any, output_path: Path) -> None:
-    """Frontal clinical render: smooth pyrender path with CPU smooth-shader fallback (no GPU)."""
+def render_scene_offscreen(
+    trimesh_scene: Any,
+    output_path: Path,
+    glb_path: Optional[Path] = None,
+    backend: Optional[str] = None,
+    size: Optional[int] = None,
+) -> str:
+    """Frontal clinical render: Playwright + Three.js PBR with pyrender/CPU fallbacks.
+
+    Returns the backend identifier actually used:
+    ``"playwright_three"``, ``"pyrender"``, or ``"cpu_smooth"``.
+    """
+    resolved_backend = (backend or settings.arm2_offscreen_backend or "auto").strip().lower()
+    resolved_size = int(size if size is not None else settings.arm2_render_size)
+
+    if resolved_backend in {"auto", "web"} and glb_path is not None and Path(glb_path).exists():
+        try:
+            from src.renderers.web_capture import capture_glb_png
+
+            capture_glb_png(Path(glb_path), Path(output_path), size=resolved_size)
+            return "playwright_three"
+        except Exception as exc:
+            logger.warning(
+                f"Playwright/Three.js offscreen capture failed ({exc}); falling back to pyrender."
+            )
+
     try:
         import pyrender
 
         py_scene = _build_pyrender_scene(trimesh_scene)
-        r = pyrender.OffscreenRenderer(512, 512)
+        r = pyrender.OffscreenRenderer(resolved_size, resolved_size)
         try:
             color, _ = r.render(py_scene)
         finally:
             r.delete()
 
         Image.fromarray(color).save(output_path, "PNG")
-        return
+        return "pyrender"
     except Exception as exc:
         logger.warning(f"pyrender offscreen failed ({exc}); using CPU smooth-shader fallback.")
-        render_cpu_smooth(trimesh_scene, output_path)
+        render_cpu_smooth(trimesh_scene, output_path, size=min(resolved_size, 512))
+        return "cpu_smooth"
 
 
 def render_scene_multiview(trimesh_scene: Any, size: int = 384) -> Dict[str, Image.Image]:

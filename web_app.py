@@ -114,6 +114,29 @@ def styles():
     )
 
 
+@app.get("/anatomica_viewer.js")
+def anatomica_viewer_js():
+    js_path = WEB_DIR / "anatomica_viewer.js"
+    if not js_path.exists():
+        raise HTTPException(status_code=404, detail="Viewer module not found")
+    return FileResponse(
+        js_path,
+        media_type="application/javascript",
+        headers={"Cache-Control": "no-cache"},
+    )
+
+
+@app.get("/render.html", response_class=HTMLResponse)
+def render_page():
+    render_path = WEB_DIR / "render.html"
+    if not render_path.exists():
+        raise HTTPException(status_code=404, detail="Render page not found")
+    return HTMLResponse(
+        render_path.read_text(encoding="utf-8"),
+        headers={"Cache-Control": "no-cache"},
+    )
+
+
 @app.get("/api/config")
 def get_config():
     flame_exists = settings.flame_model_path.exists() or (settings.flame_model_path.parent / "flame2023_Open.pkl").exists()

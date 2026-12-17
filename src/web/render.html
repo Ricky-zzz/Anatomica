@@ -1,0 +1,140 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Anatomica Offscreen Renderer</title>
+  <style>
+    html, body {
+      margin: 0;
+      padding: 0;
+      overflow: hidden;
+      background: #f4f6fa;
+    }
+    #stage {
+      width: 1024px;
+      height: 1024px;
+      display: block;
+    }
+    #stage canvas {
+      display: block;
+    }
+  </style>
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "/vendor/three/three.module.js",
+        "three/addons/": "/vendor/three/"
+      }
+    }
+  </script>
+</head>
+<body>
+  <div id="stage"></div>
+  <script type="module">
+    import { ANATOMICA_VIEWER_CONFIG, createAnatomicaViewer } from '/anatomica_viewer.js';
+
+    const stage = document.getElementById('stage');
+    const viewer = createAnatomicaViewer(stage, {
+      interactive: false,
+      preserveDrawingBuffer: true,
+      pixelRatio: 1,
+      width: 1024,
+      height: 1024,
+      bgHex: ANATOMICA_VIEWER_CONFIG.defaultBgHex,
+    });
+
+    function getGlInfo() {
+      try {
+        const gl = viewer.renderer.getContext();
+        const dbg = gl.getExtension('WEBGL_debug_renderer_info');
+        return dbg ? gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER);
+      } catch (e) {
+        return 'unknown';
+      }
+    }
+
+    function nextFrame() {
+      return new Promise((resolve) => requestAnimationFrame(() => resolve()));
+    }
+
+    async function waitAndRender() {
+      viewer.renderNow();
+      await nextFrame();
+      viewer.renderNow();
+      await nextFrame();
+    }
+
+    window.renderGlb = async function (glbUrl, opts = {}) {
+      const size = Number(opts.size || 1024);
+      const view = opts.view || 'front';
+      const bgHex = opts.bgHex !== undefined ? Number(opts.bgHex) : ANATOMICA_VIEWER_CONFIG.defaultBgHex;
+
+      stage.style.width = `${size}px`;
+      stage.style.height = `${size}px`;
+      viewer.resize(size, size);
+      viewer.setBackgroundHex(bgHex);
+      if (opts.exposure !== undefined) {
+        viewer.setExposure(Number(opts.exposure));
+      }
+      if (opts.environmentIntensity !== undefined) {
+        viewer.setEnvironmentIntensity(Number(opts.environmentIntensity));
+      }
+
+      try {
+        const summary = await viewer.loadGlb(glbUrl);
+        viewer.setView(view);
+        await waitAndRender();
+        const dataUrl = viewer.renderer.domElement.toDataURL('image/png');
+        return {
+          dataUrl,
+          width: size,
+          height: size,
+          parts: summary.parts,
+          materials: summary.materials,
+          glRenderer: getGlInfo(),
+        };
+      } finally {
+        viewer.disposeCurrentModel();
+      }
+    };
+
+    window.renderViews = async function (glbUrl, views = ['front', 'left_3q', 'right_3q'], opts = {}) {
+      const size = Number(opts.size || 768);
+      const bgHex = opts.bgHex !== undefined ? Number(opts.bgHex) : ANATOMICA_VIEWER_CONFIG.defaultBgHex;
+
+      stage.style.width = `${size}px`;
+      stage.style.height = `${size}px`;
+      viewer.resize(size, size);
+      viewer.setBackgroundHex(bgHex);
+      if (opts.exposure !== undefined) {
+        viewer.setExposure(Number(opts.exposure));
+      }
+      if (opts.environmentIntensity !== undefined) {
+        viewer.setEnvironmentIntensity(Number(opts.environmentIntensity));
+      }
+
+      try {
+        const summary = await viewer.loadGlb(glbUrl);
+        const images = {};
+        for (const view of views) {
+          viewer.setView(view);
+          await waitAndRender();
+          images[view] = viewer.renderer.domElement.toDataURL('image/png');
+        }
+        return {
+          views: images,
+          width: size,
+          height: size,
+          parts: summary.parts,
+          materials: summary.materials,
+          glRenderer: getGlInfo(),
+        };
+      } finally {
+        viewer.disposeCurrentModel();
+      }
+    };
+
+    window.__anatomicaReady = true;
+  </script>
+</body>
+</html>

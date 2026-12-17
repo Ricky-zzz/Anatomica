@@ -59,6 +59,8 @@ class Settings(BaseSettings):
 
     # 3D Asset Configuration (Arm 2)
     arm2_engine: str = Field(default="v1", validation_alias="ARM2_ENGINE")
+    arm2_offscreen_backend: str = Field(default="auto", validation_alias="ARM2_OFFSCREEN_BACKEND")
+    arm2_render_size: int = Field(default=1024, validation_alias="ARM2_RENDER_SIZE")
     skin_texture_size: int = Field(default=1024, validation_alias="SKIN_TEXTURE_SIZE")
     flame_model_path: Path = BASE_DIR / "assets" / "flame" / "flame2023.pkl"
     default_skin_tone: str = Field(default="monk_4", validation_alias="DEFAULT_SKIN_TONE")
@@ -79,6 +81,23 @@ class Settings(BaseSettings):
         if normalized not in {"v1", "v2"}:
             raise ValueError(f"Unsupported ARM2_ENGINE '{value}'. Expected 'v1' or 'v2'.")
         return normalized
+
+    @field_validator("arm2_offscreen_backend")
+    @classmethod
+    def _validate_arm2_offscreen_backend(cls, value: str) -> str:
+        normalized = (value or "").strip().lower()
+        if normalized not in {"auto", "web", "pyrender"}:
+            raise ValueError(
+                f"Unsupported ARM2_OFFSCREEN_BACKEND '{value}'. Expected 'auto', 'web', or 'pyrender'."
+            )
+        return normalized
+
+    @field_validator("arm2_render_size")
+    @classmethod
+    def _validate_arm2_render_size(cls, value: int) -> int:
+        if int(value) not in {512, 768, 1024}:
+            raise ValueError(f"Unsupported ARM2_RENDER_SIZE '{value}'. Expected 512, 768, or 1024.")
+        return int(value)
 
     @field_validator("skin_texture_size")
     @classmethod

@@ -34,6 +34,7 @@ from src.renderers.flame import (
     build_wet_secretion_meshes,
     compose_skin_pbr,
     compute_base_skin_rgb,
+    export_glb_with_extras,
     geriatric_factor,
     iris_radius_factor,
     load_flame_masks,
@@ -66,11 +67,15 @@ class ParametricRenderer(BaseRenderer):
         enable_pbr: bool = True,
         enable_attachments: bool = True,
         texture_size: Optional[int] = None,
+        offscreen_backend: Optional[str] = None,
+        render_size: Optional[int] = None,
     ):
         self.model_path = Path(model_path) if model_path else settings.flame_model_path
         self.enable_pbr = bool(enable_pbr)
         self.enable_attachments = bool(enable_attachments)
         self.texture_size = texture_size
+        self.offscreen_backend = offscreen_backend
+        self.render_size = render_size
 
     def _resolve_flame_path(self) -> Optional[Path]:
         return resolve_flame_path(self.model_path)
@@ -143,8 +148,24 @@ class ParametricRenderer(BaseRenderer):
                 model_source = "Parametric 3D Anatomical Head (FLAME-compatible, CPU)"
                 is_flame = False
 
-            scene.export(str(glb_path))
-            render_scene_offscreen(scene, output_path)
+            export_glb_with_extras(
+                scene,
+                glb_path,
+                asset_extras={
+                    "pipeline": "anatomica_v2",
+                    "pbr_applied": bool(extra_meta.get("pbr_applied")),
+                    "attachments_applied": bool(extra_meta.get("attachments_applied")),
+                },
+            )
+            t_off = time.perf_counter()
+            offscreen_backend = render_scene_offscreen(
+                scene,
+                output_path,
+                glb_path=glb_path,
+                backend=self.offscreen_backend,
+                size=self.render_size,
+            )
+            offscreen_ms = (time.perf_counter() - t_off) * 1000.0
             elapsed_ms = (time.time() - start_time) * 1000.0
             return RenderResult(
                 arm="arm2_parametric",
@@ -155,6 +176,8 @@ class ParametricRenderer(BaseRenderer):
                     "is_schematic": False,
                     "glb_path": str(glb_path),
                     "glb_file": glb_path.name,
+                    "offscreen_backend": offscreen_backend,
+                    "offscreen_ms": round(offscreen_ms, 2),
                     "parameters": params,
                     "model_path": str(flame_file or self.model_path),
                     **extra_meta,
@@ -299,7 +322,9 @@ class ParametricRenderer(BaseRenderer):
         head_mesh = build_head_trimesh(
             verts_export, faces_export, uv_export, colors_export, pbr_material=pbr_material
         )
-        scene.add_geometry(head_mesh, node_name="flame_head")
+        head_mesh.metadata["anatomica_material"] = "skin" if use_pbr else "skin_vertex"
+        head_mesh.metadata["pbr_applied"] = bool(use_pbr)
+        scene.add_geometry(head_mesh, node_name="flame_head", geom_name="flame_head")
 
         # 5. Step 3 Anatomical attachments, shirt bust & clear wet secretions (or transitional fallback)
         use_attachments = bool(

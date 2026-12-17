@@ -88,14 +88,21 @@ def main() -> None:
         tex_cheek_lab = srgb_to_lab(tex_arr[cheek_ref]).mean(axis=0)
         tex_de00 = float(ciede2000(target_lab, tex_cheek_lab))
 
-        # Rendered PNG frontal cheek ROI (512x512 image: left & right malar cheek patches)
+        # Rendered PNG frontal cheek ROI (scale proportionally to output size for 512/768/1024)
         with Image.open(out_png) as im:
             rgb_im = im.convert("RGB")
             arr = np.asarray(rgb_im, dtype=np.float32) / 255.0
             tiles.append(rgb_im.resize((200, 200), Image.Resampling.LANCZOS))
 
-        roi_l = arr[230:260, 206:228]
-        roi_r = arr[230:260, 284:306]
+        h_im, w_im = arr.shape[:2]
+        y0 = int(round(230.0 / 512.0 * h_im))
+        y1 = int(round(260.0 / 512.0 * h_im))
+        xl0 = int(round(206.0 / 512.0 * w_im))
+        xl1 = int(round(228.0 / 512.0 * w_im))
+        xr0 = int(round(284.0 / 512.0 * w_im))
+        xr1 = int(round(306.0 / 512.0 * w_im))
+        roi_l = arr[y0:y1, xl0:xl1]
+        roi_r = arr[y0:y1, xr0:xr1]
         roi_pixels = np.concatenate([roi_l.reshape(-1, 3), roi_r.reshape(-1, 3)], axis=0)
         ren_cheek_rgb = roi_pixels.mean(axis=0) * 255.0
         ren_cheek_lab = srgb_to_lab(roi_pixels).mean(axis=0)
@@ -109,11 +116,13 @@ def main() -> None:
             "rendered_delta_e00": round(ren_de00, 3),
             "pbr_build_ms": res.metadata.get("pbr_build_ms"),
             "pbr_cache_hit": res.metadata.get("pbr_cache_hit"),
+            "offscreen_backend": res.metadata.get("offscreen_backend"),
+            "offscreen_ms": res.metadata.get("offscreen_ms"),
         }
         records.append(rec)
         print(
             f"{tone.value:7s} | target={rec['target_rgb']} rendered={rec['rendered_cheek_rgb']} "
-            f"| tex_dE00={tex_de00:.3f} | ren_dE00={ren_de00:.3f}"
+            f"| tex_dE00={tex_de00:.3f} | ren_dE00={ren_de00:.3f} | {rec['offscreen_backend']} {rec['offscreen_ms']} ms"
         )
 
     mean_tex = float(np.mean([r["texture_delta_e00"] for r in records]))

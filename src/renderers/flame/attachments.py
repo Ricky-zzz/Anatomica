@@ -440,6 +440,7 @@ def build_shirt_bust_meshes(
     skin_bridge = trimesh.Trimesh(vertices=skin_v, faces=skin_f, process=False)
     bridge_col = np.clip(np.append(skin_rgb * 0.92, 255.0), 0, 255).astype(np.uint8)
     skin_bridge.visual.vertex_colors = np.tile(bridge_col, (len(skin_v), 1))
+    skin_bridge.metadata["anatomica_material"] = "skin_neck"
 
     shirt_v = np.vstack(shirt_rings)
     shirt_f = _loft_faces(len(shirt_rings), n_ring)
