@@ -18,6 +18,9 @@ __pycache__/
 assets/flame/*.pkl
 assets/flame/*.npz
 assets/flame/*.obj
+assets/flame/attachments/*.npz
+assets/flame/attachments/textures/*
+!assets/flame/attachments/.gitkeep
 assets/third_party/*
 !assets/third_party/.gitkeep
 assets/skin/*.png

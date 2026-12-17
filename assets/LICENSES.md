@@ -26,7 +26,7 @@ Third-party binaries under `assets/third_party/` are gitignored and reproduced d
 
 - **Upstream Repository:** `USC-ICT/ICT-FaceKit` (University of Southern California — Institute for Creative Technologies)
 - **License:** **MIT License** (local copy: `assets/third_party/ict_facekit/LICENSE`)
-- **Planned Usage (Step 3):** Harvest `M_EyeLashes`, `M_EyeOcclusion`, `M_LacrimalFluid`, `M_Teeth`, and `M_GumsTongue` sub-meshes fitted offline onto FLAME canonical space.
+- **Derived Runtime Attachments (`assets/flame/attachments/`, built by `scripts/fit_attachments.py`):** `eyelashes.npz`, `eye_occlusion.npz`, `lacrimal_meniscus.npz`, `teeth.npz`, `gums_tongue.npz` (fitted onto FLAME canonical space).
 
 | File | Source URL | Size (bytes) | SHA-256 |
 |---|---|---|---|

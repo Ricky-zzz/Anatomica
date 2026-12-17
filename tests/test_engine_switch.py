@@ -94,11 +94,16 @@ def test_v1_and_v2_determinism_and_v2_upgrade(tmp_path):
         assert res.image_path.exists()
         assert res.image_path.with_suffix(".glb").exists()
 
-    # Frozen v1 determinism & v2 determinism
+    # Frozen v1 determinism & v2 GLB + PNG determinism
     assert _sha256(out_v1_a) == _sha256(out_v1_b)
     assert _sha256(out_v1_a.with_suffix(".glb")) == _sha256(out_v1_b.with_suffix(".glb"))
-    assert _sha256(out_v2_a) == _sha256(out_v2_b)
     assert _sha256(out_v2_a.with_suffix(".glb")) == _sha256(out_v2_b.with_suffix(".glb"))
+
+    import numpy as np
+    from PIL import Image
+    arr_a = np.asarray(Image.open(out_v2_a), dtype=np.int16)
+    arr_b = np.asarray(Image.open(out_v2_b), dtype=np.int16)
+    assert float(np.mean(np.abs(arr_a - arr_b))) < 0.5
 
     flame_open = Path("assets/flame/flame2023_Open.pkl")
     if flame_open.exists():

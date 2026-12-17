@@ -24,10 +24,14 @@ from src.renderers.flame import (
     apply_geriatric_sculpt,
     apply_neoteny_sculpt,
     apply_skin_and_sign_vertex_colors,
+    attachments_available,
+    build_anatomical_attachments,
     build_fallback_parametric_head_scene,
     build_flame_hair,
     build_head_trimesh,
     build_neck_cap_mesh,
+    build_shirt_bust_meshes,
+    build_wet_secretion_meshes,
     compose_skin_pbr,
     compute_base_skin_rgb,
     geriatric_factor,
@@ -60,10 +64,12 @@ class ParametricRenderer(BaseRenderer):
         self,
         model_path: Optional[str] = None,
         enable_pbr: bool = True,
+        enable_attachments: bool = True,
         texture_size: Optional[int] = None,
     ):
         self.model_path = Path(model_path) if model_path else settings.flame_model_path
         self.enable_pbr = bool(enable_pbr)
+        self.enable_attachments = bool(enable_attachments)
         self.texture_size = texture_size
 
     def _resolve_flame_path(self) -> Optional[Path]:
@@ -295,25 +301,57 @@ class ParametricRenderer(BaseRenderer):
         )
         scene.add_geometry(head_mesh, node_name="flame_head")
 
-        neck_cap = build_neck_cap_mesh(active_verts, active_faces, skin_rgb)
-        if neck_cap is not None:
-            scene.add_geometry(neck_cap, node_name="flame_neck_cap")
-
-        # 5. Transitional accessories & secretion droplets bound to subdivided surface
-        add_flame_epiphora_drops(scene, active_verts, active_masks, tints)
-        add_flame_custom_cue_geometry(
-            scene,
-            active_verts,
-            active_masks,
-            params.get("custom_3d_effects") or [],
-            skin_rgb,
+        # 5. Step 3 Anatomical attachments, shirt bust & clear wet secretions (or transitional fallback)
+        use_attachments = bool(
+            self.enable_attachments and subdiv_op is not None and attachments_available()
         )
-        for hair_name, hair_part in build_flame_hair(
-            active_verts, active_faces, active_masks, schema, age_years=age_years
-        ):
-            scene.add_geometry(hair_part, node_name=hair_name)
-        add_flame_eyebrows(scene, active_verts, active_masks, weights, schema, age_years=age_years)
-        add_secretion_beads(scene, active_verts, active_masks, tints)
+        attachment_parts: list[str] = []
+        attachments_ms = 0.0
+        if use_attachments:
+            t_att = time.perf_counter()
+            for part_name, part_mesh in build_shirt_bust_meshes(
+                active_verts, active_faces, skin_rgb, schema, age_years=age_years
+            ):
+                scene.add_geometry(part_mesh, node_name=part_name, geom_name=part_name)
+                attachment_parts.append(part_name)
+
+            for part_name, part_mesh in build_anatomical_attachments(
+                active_verts, active_faces, active_masks, schema, params, age_years=age_years
+            ):
+                scene.add_geometry(part_mesh, node_name=part_name, geom_name=part_name)
+                attachment_parts.append(part_name)
+
+            for part_name, part_mesh in build_wet_secretion_meshes(active_verts, active_masks, tints):
+                scene.add_geometry(part_mesh, node_name=part_name, geom_name=part_name)
+                attachment_parts.append(part_name)
+
+            add_flame_custom_cue_geometry(
+                scene,
+                active_verts,
+                active_masks,
+                params.get("custom_3d_effects") or [],
+                skin_rgb,
+            )
+            attachments_ms = (time.perf_counter() - t_att) * 1000.0
+        else:
+            neck_cap = build_neck_cap_mesh(active_verts, active_faces, skin_rgb)
+            if neck_cap is not None:
+                scene.add_geometry(neck_cap, node_name="flame_neck_cap")
+
+            add_flame_epiphora_drops(scene, active_verts, active_masks, tints)
+            add_flame_custom_cue_geometry(
+                scene,
+                active_verts,
+                active_masks,
+                params.get("custom_3d_effects") or [],
+                skin_rgb,
+            )
+            for hair_name, hair_part in build_flame_hair(
+                active_verts, active_faces, active_masks, schema, age_years=age_years
+            ):
+                scene.add_geometry(hair_part, node_name=hair_name)
+            add_flame_eyebrows(scene, active_verts, active_masks, weights, schema, age_years=age_years)
+            add_secretion_beads(scene, active_verts, active_masks, tints)
 
         meta = {
             "subdiv_applied": subdiv_op is not None,
@@ -321,6 +359,9 @@ class ParametricRenderer(BaseRenderer):
             "head_vertices": int(len(verts_export)),
             "head_faces": int(len(faces_export)),
             "has_uv": uv_export is not None,
+            "attachments_applied": use_attachments,
+            "attachments_ms": round(attachments_ms, 2),
+            "attachment_parts": attachment_parts,
             **pbr_meta,
         }
         return scene, meta

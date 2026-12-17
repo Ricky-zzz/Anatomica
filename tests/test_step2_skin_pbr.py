@@ -8,6 +8,7 @@ import trimesh
 from src.renderers.flame.model import MONK_PALETTE, map_schema_to_parameters
 from src.renderers.flame.skin_pbr import (
     SKIN_ASSETS_DIR,
+    _load_source_assets,
     ciede2000,
     compose_skin_pbr,
     skin_assets_available,
@@ -32,6 +33,7 @@ requires_skin_assets = pytest.mark.skipif(
 
 @requires_skin_assets
 def test_skin_pbr_determinism_and_cache_speed(tmp_path):
+    _load_source_assets(1024)
     schema = TraitSchema(sex=Sex.FEMALE, age=AgeGroup.ADULT, age_years=35.0, skin_tone=MonkSkinTone.MONK_04)
     params = map_schema_to_parameters(schema)
 

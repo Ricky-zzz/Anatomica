@@ -94,8 +94,8 @@ def main() -> None:
             arr = np.asarray(rgb_im, dtype=np.float32) / 255.0
             tiles.append(rgb_im.resize((200, 200), Image.Resampling.LANCZOS))
 
-        roi_l = arr[252:284, 198:224]
-        roi_r = arr[252:284, 288:314]
+        roi_l = arr[230:260, 206:228]
+        roi_r = arr[230:260, 284:306]
         roi_pixels = np.concatenate([roi_l.reshape(-1, 3), roi_r.reshape(-1, 3)], axis=0)
         ren_cheek_rgb = roi_pixels.mean(axis=0) * 255.0
         ren_cheek_lab = srgb_to_lab(roi_pixels).mean(axis=0)

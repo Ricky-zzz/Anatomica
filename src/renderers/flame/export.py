@@ -196,22 +196,78 @@ def _extract_rgba_colors(geom: Any) -> Optional[np.ndarray]:
     return None
 
 
-def _to_pyrender_ready_trimesh(geom: Any) -> Any:
-    """Ensure pyrender gets vertex colors when TextureVisuals has no baseColorTexture yet."""
+def _to_pyrender_ready_trimesh(geom: Any) -> Tuple[Any, Optional[str], Optional[float], Optional[bool]]:
+    """Prepare trimesh geometry for pyrender and return (geom, alphaMode, alphaCutoff, doubleSided)."""
     import trimesh
 
     mat = getattr(geom.visual, "material", None)
+    alpha_mode = getattr(mat, "alphaMode", None)
+    alpha_cutoff = getattr(mat, "alphaCutoff", None)
+    double_sided = getattr(mat, "doubleSided", None)
     has_base_tex = getattr(mat, "baseColorTexture", None) is not None
     if has_base_tex:
-        return geom
+        return geom, alpha_mode, alpha_cutoff, double_sided
     v_attrs = getattr(geom, "vertex_attributes", None) or {}
-    if "COLOR_0" in v_attrs:
+    if "COLOR_0" in v_attrs or "_COLOR_0" in v_attrs:
         rgba = _extract_rgba_colors(geom)
         if rgba is not None:
             tmp = trimesh.Trimesh(vertices=geom.vertices, faces=geom.faces, process=False)
             tmp.visual.vertex_colors = rgba
-            return tmp
-    return geom
+            return tmp, alpha_mode, alpha_cutoff, double_sided
+    return geom, alpha_mode, alpha_cutoff, double_sided
+
+
+def _build_pyrender_scene(
+    trimesh_scene: Any,
+    camera_eye: Optional[Tuple[float, float, float]] = None,
+    camera_target: Optional[Tuple[float, float, float]] = None,
+) -> Any:
+    import pyrender
+
+    has_pbr_tex = any(
+        getattr(getattr(g.visual, "material", None), "baseColorTexture", None) is not None
+        for g in trimesh_scene.geometry.values()
+    )
+    has_shirt = "shirt_bust" in trimesh_scene.geometry
+    amb = [0.16, 0.155, 0.155] if has_pbr_tex else [0.24, 0.23, 0.23]
+    py_scene = pyrender.Scene(bg_color=[244, 246, 250, 255], ambient_light=amb)
+
+    for name, geom in trimesh_scene.geometry.items():
+        render_geom, alpha_mode, alpha_cutoff, double_sided = _to_pyrender_ready_trimesh(geom)
+        py_mesh = pyrender.Mesh.from_trimesh(render_geom, smooth=True)
+        for prim in py_mesh.primitives:
+            if prim.material is not None:
+                if alpha_mode == "MASK":
+                    prim.material.alphaMode = "MASK"
+                    prim.material.alphaCutoff = 0.35 if alpha_cutoff is None else float(alpha_cutoff)
+                elif alpha_mode == "BLEND":
+                    prim.material.alphaMode = "BLEND"
+                if double_sided is not None:
+                    prim.material.doubleSided = bool(double_sided)
+        py_scene.add(py_mesh, name=name)
+
+    if camera_eye is None:
+        camera_eye = (0.0, -0.14, 3.58) if has_shirt else (0.0, -0.04, 3.15)
+    if camera_target is None:
+        camera_target = (0.0, -0.14, 0.0) if has_shirt else (0.0, -0.04, 0.0)
+
+    camera = pyrender.PerspectiveCamera(yfov=np.pi / 4.2, aspectRatio=1.0)
+    cam_pose = look_at_pose(camera_eye, camera_target)
+    py_scene.add(camera, pose=cam_pose)
+
+    key_i = 1.78 if has_pbr_tex else 1.05
+    fill_i = 0.78 if has_pbr_tex else 0.45
+    rim_i = 0.40 if has_pbr_tex else 0.35
+
+    key_pose = look_at_pose((1.4, 1.1, 3.0), (0.0, 0.0, 0.1))
+    py_scene.add(pyrender.DirectionalLight(color=[1.0, 0.98, 0.94], intensity=key_i), pose=key_pose)
+
+    fill_pose = look_at_pose((-1.6, 0.35, 2.8), (0.0, 0.0, 0.1))
+    py_scene.add(pyrender.DirectionalLight(color=[0.96, 0.97, 1.0], intensity=fill_i), pose=fill_pose)
+
+    rim_pose = look_at_pose((0.2, 2.2, 1.2), (0.0, 0.1, 0.0))
+    py_scene.add(pyrender.DirectionalLight(color=[1.0, 1.0, 1.0], intensity=rim_i), pose=rim_pose)
+    return py_scene
 
 
 def render_scene_offscreen(trimesh_scene: Any, output_path: Path) -> None:
@@ -219,48 +275,42 @@ def render_scene_offscreen(trimesh_scene: Any, output_path: Path) -> None:
     try:
         import pyrender
 
-        has_pbr_tex = any(
-            getattr(getattr(g.visual, "material", None), "baseColorTexture", None) is not None
-            for g in trimesh_scene.geometry.values()
-        )
-        amb = [0.16, 0.155, 0.155] if has_pbr_tex else [0.24, 0.23, 0.23]
-        py_scene = pyrender.Scene(bg_color=[244, 246, 250, 255], ambient_light=amb)
-
-        for name, geom in trimesh_scene.geometry.items():
-            render_geom = _to_pyrender_ready_trimesh(geom)
-            py_mesh = pyrender.Mesh.from_trimesh(render_geom, smooth=True)
-            py_scene.add(py_mesh, name=name)
-
-        camera = pyrender.PerspectiveCamera(yfov=np.pi / 4.2, aspectRatio=1.0)
-        camera_pose = np.eye(4)
-        camera_pose[:3, 3] = [0.0, -0.04, 3.15]
-        py_scene.add(camera, pose=camera_pose)
-
-        key_i = 1.78 if has_pbr_tex else 1.05
-        fill_i = 0.78 if has_pbr_tex else 0.45
-        rim_i = 0.40 if has_pbr_tex else 0.35
-
-        key_pose = look_at_pose((1.4, 1.1, 3.0), (0.0, 0.0, 0.1))
-        py_scene.add(pyrender.DirectionalLight(color=[1.0, 0.98, 0.94], intensity=key_i), pose=key_pose)
-
-        fill_pose = look_at_pose((-1.6, 0.35, 2.8), (0.0, 0.0, 0.1))
-        py_scene.add(pyrender.DirectionalLight(color=[0.96, 0.97, 1.0], intensity=fill_i), pose=fill_pose)
-
-        rim_pose = look_at_pose((0.2, 2.2, 1.2), (0.0, 0.1, 0.0))
-        py_scene.add(pyrender.DirectionalLight(color=[1.0, 1.0, 1.0], intensity=rim_i), pose=rim_pose)
-
+        py_scene = _build_pyrender_scene(trimesh_scene)
         r = pyrender.OffscreenRenderer(512, 512)
         try:
             color, _ = r.render(py_scene)
         finally:
             r.delete()
 
-        img = Image.fromarray(color)
-        img.save(output_path, "PNG")
+        Image.fromarray(color).save(output_path, "PNG")
         return
     except Exception as exc:
         logger.warning(f"pyrender offscreen failed ({exc}); using CPU smooth-shader fallback.")
         render_cpu_smooth(trimesh_scene, output_path)
+
+
+def render_scene_multiview(trimesh_scene: Any, size: int = 384) -> Dict[str, Image.Image]:
+    """Render front, left 3/4, and right 3/4 views for QA inspection."""
+    import pyrender
+
+    has_shirt = "shirt_bust" in trimesh_scene.geometry
+    y_c = -0.14 if has_shirt else -0.04
+    z_dist = 3.58 if has_shirt else 3.15
+    views = {
+        "front": (0.0, y_c, z_dist),
+        "left_3q": (z_dist * 0.56, y_c + 0.06, z_dist * 0.83),
+        "right_3q": (-z_dist * 0.56, y_c + 0.06, z_dist * 0.83),
+    }
+    images: Dict[str, Image.Image] = {}
+    r = pyrender.OffscreenRenderer(size, size)
+    try:
+        for view_name, eye in views.items():
+            py_scene = _build_pyrender_scene(trimesh_scene, camera_eye=eye, camera_target=(0.0, y_c, 0.0))
+            col, _ = r.render(py_scene)
+            images[view_name] = Image.fromarray(col)
+    finally:
+        r.delete()
+    return images
 
 
 def render_cpu_smooth(trimesh_scene: Any, output_path: Path, size: int = 512) -> None:
