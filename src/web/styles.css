@@ -1728,6 +1728,44 @@ button.pill:hover {
   height: 100%;
 }
 
+.explore-exam-bar {
+  position: absolute;
+  bottom: 0.9rem;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 6;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 0.4rem;
+  max-width: calc(100% - 1.5rem);
+  padding: 0.45rem 0.7rem;
+  background: var(--bg);
+  border: 1px solid var(--gray-200);
+  border-radius: 999px;
+  box-shadow: var(--shadow-modal);
+}
+
+.explore-exam-divider {
+  width: 1px;
+  height: 16px;
+  background: var(--gray-200);
+  margin: 0 0.15rem;
+}
+
+.explore-severity-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+}
+
+.explore-severity-slider {
+  width: 84px;
+  accent-color: var(--ink);
+  cursor: pointer;
+}
+
 .explore-status-msg {
   font-family: var(--font-mono);
   font-size: 12px;

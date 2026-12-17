@@ -339,6 +339,9 @@ def capture_glb_png(
     timeout_s: float = 30.0,
     exposure: Optional[float] = None,
     environment_intensity: Optional[float] = None,
+    exam_action: Optional[str] = None,
+    severity: Optional[float] = None,
+    morph_weights: Optional[Dict[str, float]] = None,
 ) -> Dict[str, Any]:
     """Capture a single offscreen PNG from a GLB using headless Chromium + Three.js r169."""
     glb_path = Path(glb_path)
@@ -354,6 +357,12 @@ def capture_glb_png(
             opts["exposure"] = float(exposure)
         if environment_intensity is not None:
             opts["environmentIntensity"] = float(environment_intensity)
+        if exam_action is not None:
+            opts["examAction"] = str(exam_action)
+        if severity is not None:
+            opts["severity"] = float(severity)
+        if morph_weights is not None:
+            opts["morphWeights"] = {str(k): float(v) for k, v in morph_weights.items()}
         result = _CAPTURE_WORKER.call(
             "render_glb",
             {"glb_url": f"http://127.0.0.1:{port}/glb/{token}", "opts": opts},
@@ -371,6 +380,8 @@ def capture_glb_png(
             "capture_ms": round(elapsed_ms, 2),
             "parts": result.get("parts") or [],
             "materials": result.get("materials") or {},
+            "morph_targets": result.get("morphTargets") or [],
+            "rig": result.get("rig"),
             "gl_renderer": result.get("glRenderer"),
         }
     finally:

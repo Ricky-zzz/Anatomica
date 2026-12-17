@@ -13,6 +13,7 @@ from config.settings import settings
 from src.renderers.base import BaseRenderer, RenderResult
 from src.renderers.flame import (
     AGE_DEFAULT_YEARS,
+    MORPH_TARGET_NAMES,
     add_flame_custom_cue_geometry,
     add_flame_epiphora_drops,
     add_flame_eyebrows,
@@ -26,6 +27,7 @@ from src.renderers.flame import (
     apply_skin_and_sign_vertex_colors,
     attachments_available,
     build_anatomical_attachments,
+    build_clinical_animation_profile,
     build_fallback_parametric_head_scene,
     build_flame_hair,
     build_head_trimesh,
@@ -34,8 +36,10 @@ from src.renderers.flame import (
     build_wet_secretion_meshes,
     compose_skin_pbr,
     compute_base_skin_rgb,
+    compute_scene_morph_targets,
     export_glb_with_extras,
     geriatric_factor,
+    get_active_surface_attachments,
     iris_radius_factor,
     load_flame_masks,
     load_flame_model,
@@ -66,6 +70,7 @@ class ParametricRenderer(BaseRenderer):
         model_path: Optional[str] = None,
         enable_pbr: bool = True,
         enable_attachments: bool = True,
+        enable_morphs: bool = True,
         texture_size: Optional[int] = None,
         offscreen_backend: Optional[str] = None,
         render_size: Optional[int] = None,
@@ -73,6 +78,7 @@ class ParametricRenderer(BaseRenderer):
         self.model_path = Path(model_path) if model_path else settings.flame_model_path
         self.enable_pbr = bool(enable_pbr)
         self.enable_attachments = bool(enable_attachments)
+        self.enable_morphs = bool(enable_morphs)
         self.texture_size = texture_size
         self.offscreen_backend = offscreen_backend
         self.render_size = render_size
@@ -148,14 +154,22 @@ class ParametricRenderer(BaseRenderer):
                 model_source = "Parametric 3D Anatomical Head (FLAME-compatible, CPU)"
                 is_flame = False
 
+            morph_targets_by_node = extra_meta.pop("_morph_targets", None)
+            rig_profile = extra_meta.get("clinical_rig")
+            asset_extras: Dict[str, Any] = {
+                "pipeline": "anatomica_v2",
+                "pbr_applied": bool(extra_meta.get("pbr_applied")),
+                "attachments_applied": bool(extra_meta.get("attachments_applied")),
+                "morphs_applied": bool(extra_meta.get("morphs_applied")),
+            }
+            if rig_profile is not None:
+                asset_extras["anatomica_rig"] = rig_profile
+
             export_glb_with_extras(
                 scene,
                 glb_path,
-                asset_extras={
-                    "pipeline": "anatomica_v2",
-                    "pbr_applied": bool(extra_meta.get("pbr_applied")),
-                    "attachments_applied": bool(extra_meta.get("attachments_applied")),
-                },
+                asset_extras=asset_extras,
+                morph_targets_by_node=morph_targets_by_node,
             )
             t_off = time.perf_counter()
             offscreen_backend = render_scene_offscreen(
@@ -236,6 +250,7 @@ class ParametricRenderer(BaseRenderer):
         verts = apply_geriatric_sculpt(verts, v_colors, masks, geriatric_strength)
 
         # 2. Clinical deformations on 5k mesh (ptosis, edema, facial droop)
+        verts_pre_clinical = verts.copy()
         verts, nose_protect = apply_clinical_deformations(verts, masks, weights)
 
         # 3. Skin/lip/flush colors (vertex colors only when PBR is off) + custom cue surface (swelling)
@@ -378,7 +393,35 @@ class ParametricRenderer(BaseRenderer):
             add_flame_eyebrows(scene, active_verts, active_masks, weights, schema, age_years=age_years)
             add_secretion_beads(scene, active_verts, active_masks, tints)
 
-        meta = {
+        # 6. Step 5 FLAME LBS + SUPR glTF Morph Targets & Clinical Rig Profile
+        morph_targets: Optional[Dict[str, Dict[str, np.ndarray]]] = None
+        morphs_applied = False
+        morph_build_ms = 0.0
+        rig_profile: Optional[Dict[str, Any]] = None
+        if self.enable_morphs and subdiv_op is not None and "J_regressor" in flame_data:
+            t_morph = time.perf_counter()
+            active_atts = get_active_surface_attachments(schema, age_years) if use_attachments else {}
+            morph_targets = compute_scene_morph_targets(
+                verts_5k=verts,
+                verts_pre_clinical_5k=verts_pre_clinical,
+                verts_hi=active_verts,
+                masks=masks,
+                flame_data=flame_data,
+                subdiv_op=subdiv_op,
+                params=params,
+                scene=scene,
+                active_attachments=active_atts,
+            )
+            rig_profile = build_clinical_animation_profile(
+                schema=schema,
+                params=params,
+                verts_5k=verts,
+                flame_data=flame_data,
+            )
+            morphs_applied = True
+            morph_build_ms = (time.perf_counter() - t_morph) * 1000.0
+
+        meta: Dict[str, Any] = {
             "subdiv_applied": subdiv_op is not None,
             "subdiv_ms": round(subdiv_ms, 3),
             "head_vertices": int(len(verts_export)),
@@ -387,6 +430,11 @@ class ParametricRenderer(BaseRenderer):
             "attachments_applied": use_attachments,
             "attachments_ms": round(attachments_ms, 2),
             "attachment_parts": attachment_parts,
+            "morphs_applied": morphs_applied,
+            "morph_build_ms": round(morph_build_ms, 2),
+            "morph_target_names": list(MORPH_TARGET_NAMES) if morphs_applied else [],
+            "clinical_rig": rig_profile,
+            "_morph_targets": morph_targets,
             **pbr_meta,
         }
         return scene, meta

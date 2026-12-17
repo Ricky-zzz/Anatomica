@@ -57,23 +57,16 @@ def export_glb_with_extras(
     trimesh_scene: Any,
     glb_path: Path,
     asset_extras: Optional[Dict[str, Any]] = None,
+    morph_targets_by_node: Optional[Dict[str, Dict[str, np.ndarray]]] = None,
 ) -> bytes:
-    """Export a trimesh Scene to GLB 2.0 and inject node/material/asset glTF extras.
+    """Export a trimesh Scene to GLB 2.0, injecting node/material/asset extras and optional morph targets.
 
-    trimesh's GLTF exporter omits custom ``mesh.metadata`` fields such as
-    ``anatomica_material``. Patching chunk 0 JSON directly preserves all
-    embedded textures, accessors, and binary buffer views untouched.
+    Uses ``pygltflib`` when embedding morph targets (or falls back to lightweight
+    chunk-0 patching if pygltflib is unavailable and no morph targets are requested).
     """
     raw = bytes(trimesh_scene.export(file_type="glb"))
     if len(raw) < 20 or raw[:4] != GLB_MAGIC:
         raise ValueError("trimesh.Scene.export did not produce a valid GLB 2.0 stream")
-
-    chunk0_len, chunk0_type = struct.unpack_from("<II", raw, 12)
-    if chunk0_type != GLB_CHUNK_JSON:
-        raise ValueError("Expected GLB JSON chunk at offset 12")
-
-    gltf_json = json.loads(raw[20 : 20 + chunk0_len].decode("utf-8"))
-    trailing_chunks = raw[20 + chunk0_len :]
 
     # Build metadata lookup by both scene node name and geometry name
     meta_by_name: Dict[str, Dict[str, Any]] = {}
@@ -98,10 +91,147 @@ def export_glb_with_extras(
             except Exception:
                 continue
 
+    try:
+        import pygltflib
+    except ImportError:
+        pygltflib = None  # type: ignore[assignment]
+
+    if pygltflib is not None:
+        gltf = pygltflib.GLTF2.load_from_bytes(raw)
+        meshes = gltf.meshes or []
+        materials = gltf.materials or []
+        mat_tags: Dict[int, set[str]] = {}
+
+        for node in gltf.nodes or []:
+            node_name = str(node.name or "")
+            mesh_idx = node.mesh
+            mesh_name = (
+                str(meshes[mesh_idx].name or "")
+                if isinstance(mesh_idx, int) and 0 <= mesh_idx < len(meshes)
+                else ""
+            )
+            extras = meta_by_name.get(node_name) or meta_by_name.get(mesh_name)
+            if extras:
+                merged = dict(node.extras or {}) if isinstance(node.extras, dict) else {}
+                merged.update(extras)
+                node.extras = merged
+                tag = merged.get("anatomica_material")
+                if tag and isinstance(mesh_idx, int) and 0 <= mesh_idx < len(meshes):
+                    for prim in meshes[mesh_idx].primitives or []:
+                        m_idx = prim.material
+                        if isinstance(m_idx, int) and 0 <= m_idx < len(materials):
+                            mat_tags.setdefault(m_idx, set()).add(str(tag))
+
+        for m_idx, tags in mat_tags.items():
+            if len(tags) == 1:
+                mat_obj = materials[m_idx]
+                mat_extras = dict(mat_obj.extras or {}) if isinstance(mat_obj.extras, dict) else {}
+                mat_extras["anatomica_material"] = next(iter(tags))
+                mat_obj.extras = mat_extras
+
+        if asset_extras:
+            cur_asset = dict(gltf.asset.extras or {}) if isinstance(gltf.asset.extras, dict) else {}
+            cur_asset.update(_json_safe(asset_extras))
+            gltf.asset.extras = cur_asset
+
+        if morph_targets_by_node:
+            blob = bytearray(gltf.binary_blob() or b"")
+            gltf.bufferViews = list(gltf.bufferViews or [])
+            gltf.accessors = list(gltf.accessors or [])
+            attached_meshes: set[int] = set()
+
+            for node in gltf.nodes or []:
+                node_name = str(node.name or "")
+                mesh_idx = node.mesh
+                if not (isinstance(mesh_idx, int) and 0 <= mesh_idx < len(meshes)):
+                    continue
+                mesh_name = str(meshes[mesh_idx].name or "")
+                targets_map = morph_targets_by_node.get(node_name) or morph_targets_by_node.get(mesh_name)
+                if not targets_map or mesh_idx in attached_meshes:
+                    continue
+
+                mesh = meshes[mesh_idx]
+                if not mesh.primitives:
+                    continue
+                prim = mesh.primitives[0]
+                pos_acc_idx = getattr(prim.attributes, "POSITION", None)
+                if pos_acc_idx is None or pos_acc_idx >= len(gltf.accessors):
+                    continue
+                expected_count = int(gltf.accessors[pos_acc_idx].count)
+
+                prim.targets = list(prim.targets or [])
+                target_names: list[str] = []
+                for t_name, delta_arr in targets_map.items():
+                    delta_f32 = np.ascontiguousarray(delta_arr, dtype=np.float32)
+                    if delta_f32.shape != (expected_count, 3):
+                        raise ValueError(
+                            f"Morph target '{t_name}' on '{node_name}' has shape {delta_f32.shape}, "
+                            f"expected ({expected_count}, 3)"
+                        )
+                    while len(blob) % 4 != 0:
+                        blob.append(0)
+                    byte_offset = len(blob)
+                    raw_vec = delta_f32.tobytes()
+                    blob.extend(raw_vec)
+
+                    bv_idx = len(gltf.bufferViews)
+                    gltf.bufferViews.append(
+                        pygltflib.BufferView(
+                            buffer=0,
+                            byteOffset=byte_offset,
+                            byteLength=len(raw_vec),
+                            target=pygltflib.ARRAY_BUFFER,
+                        )
+                    )
+                    d_min = [float(x) for x in delta_f32.min(axis=0)]
+                    d_max = [float(x) for x in delta_f32.max(axis=0)]
+                    acc_idx = len(gltf.accessors)
+                    gltf.accessors.append(
+                        pygltflib.Accessor(
+                            bufferView=bv_idx,
+                            componentType=pygltflib.FLOAT,
+                            count=expected_count,
+                            type=pygltflib.VEC3,
+                            min=d_min,
+                            max=d_max,
+                        )
+                    )
+                    prim.targets.append(pygltflib.Attributes(POSITION=acc_idx))
+                    target_names.append(str(t_name))
+
+                if target_names:
+                    attached_meshes.add(mesh_idx)
+                    mesh.weights = [0.0] * len(target_names)
+                    mesh_extras = dict(mesh.extras or {}) if isinstance(mesh.extras, dict) else {}
+                    mesh_extras["targetNames"] = target_names
+                    mesh.extras = mesh_extras
+
+            while len(blob) % 4 != 0:
+                blob.append(0)
+            if gltf.buffers:
+                gltf.buffers[0].byteLength = len(blob)
+            gltf.set_binary_blob(bytes(blob))
+
+        raw_saved = gltf.save_to_bytes()
+        out_bytes = b"".join(raw_saved) if isinstance(raw_saved, (list, tuple)) else bytes(raw_saved)
+        glb_path = Path(glb_path)
+        glb_path.parent.mkdir(parents=True, exist_ok=True)
+        glb_path.write_bytes(out_bytes)
+        return out_bytes
+
+    if morph_targets_by_node:
+        raise RuntimeError("pygltflib is required to export glTF morph targets")
+
+    # Fallback chunk-0 patch when pygltflib is absent and no morph targets are requested
+    chunk0_len, chunk0_type = struct.unpack_from("<II", raw, 12)
+    if chunk0_type != GLB_CHUNK_JSON:
+        raise ValueError("Expected GLB JSON chunk at offset 12")
+    gltf_json = json.loads(raw[20 : 20 + chunk0_len].decode("utf-8"))
+    trailing_chunks = raw[20 + chunk0_len :]
+
     meshes = gltf_json.get("meshes") or []
     materials = gltf_json.get("materials") or []
-    mat_tags: Dict[int, set[str]] = {}
-
+    mat_tags = {}
     for node in gltf_json.get("nodes") or []:
         node_name = str(node.get("name") or "")
         mesh_idx = node.get("mesh")
@@ -122,7 +252,6 @@ def export_glb_with_extras(
                     if isinstance(m_idx, int) and 0 <= m_idx < len(materials):
                         mat_tags.setdefault(m_idx, set()).add(str(tag))
 
-    # Mirror unambiguous material tags onto materials[m_idx].extras as well
     for m_idx, tags in mat_tags.items():
         if len(tags) == 1:
             mat_obj = materials[m_idx]

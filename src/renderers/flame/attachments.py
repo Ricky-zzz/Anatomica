@@ -588,6 +588,40 @@ def _get_eyelash_alpha_texture(color_rgb: Tuple[float, float, float]) -> Image.I
     return im
 
 
+def get_active_surface_attachments(
+    schema: TraitSchema,
+    age_years: float,
+) -> Dict[str, SurfaceAttachment]:
+    """Return the SurfaceAttachment objects corresponding to active sub-meshes for a case."""
+    age_label = schema.age.value
+    is_female = schema.sex.value == "female"
+    is_infant = age_label == "infant" or age_years < 1.8
+    is_geriatric = age_label == "geriatric" or age_years >= 65.0
+
+    mapping: Dict[str, SurfaceAttachment] = {}
+    for part_name, att_name in (
+        ("eyelashes", "eyelashes"),
+        ("eye_occlusion", "eye_occlusion"),
+        ("lacrimal_meniscus", "lacrimal_meniscus"),
+        ("teeth", "teeth"),
+        ("gums_tongue", "gums_tongue"),
+        ("eyebrow_cards", "eyebrow_female" if (is_female or is_infant) else "eyebrow_male"),
+    ):
+        att = load_attachment(att_name)
+        if att is not None:
+            mapping[part_name] = att
+
+    if not is_infant:
+        if is_female:
+            hair_name = "hair_ponytail01" if (is_geriatric or age_label == "child") else "hair_long01"
+        else:
+            hair_name = "hair_short04" if (is_geriatric or age_label == "child") else "hair_short01"
+        att_h = load_attachment(hair_name)
+        if att_h is not None:
+            mapping["hair_cards"] = att_h
+    return mapping
+
+
 def build_anatomical_attachments(
     verts_hi: np.ndarray,
     faces_hi: np.ndarray,

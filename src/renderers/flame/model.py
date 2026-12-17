@@ -61,14 +61,23 @@ def load_flame_model(flame_file: Path) -> Dict[str, Any]:
     with open(flame_file, "rb") as f:
         raw_flame = pickle.load(f, encoding="latin1")
 
+    v_template = np.asarray(raw_flame["v_template"], dtype=np.float64)
+    neutral_scale = float(2.25 / max(float(np.ptp(v_template[:, 1])), 1e-6))
     parsed: Dict[str, Any] = {
-        "v_template": np.asarray(raw_flame["v_template"], dtype=np.float64),
+        "v_template": v_template,
         "f": np.asarray(raw_flame["f"], dtype=np.int64),
         "shapedirs": np.asarray(raw_flame["shapedirs"], dtype=np.float64),
+        "neutral_scale": neutral_scale,
     }
     for optional_key in ("J_regressor", "weights", "kintree_table", "posedirs", "J"):
         if optional_key in raw_flame:
-            parsed[optional_key] = np.asarray(raw_flame[optional_key])
+            val = raw_flame[optional_key]
+            if hasattr(val, "toarray"):
+                parsed[optional_key] = np.asarray(val.toarray(), dtype=np.float64)
+            elif optional_key == "kintree_table":
+                parsed[optional_key] = np.asarray(val, dtype=np.int64)
+            else:
+                parsed[optional_key] = np.asarray(val, dtype=np.float64)
     _FLAME_CACHE[cache_key] = parsed
     return parsed
 

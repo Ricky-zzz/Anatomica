@@ -82,6 +82,11 @@
 
       try {
         const summary = await viewer.loadGlb(glbUrl);
+        viewer.applyExamState({
+          examAction: opts.examAction || 'neutral',
+          severity: opts.severity !== undefined ? opts.severity : 0.5,
+          morphWeights: opts.morphWeights || null,
+        });
         viewer.setView(view);
         await waitAndRender();
         const dataUrl = viewer.renderer.domElement.toDataURL('image/png');
@@ -91,6 +96,8 @@
           height: size,
           parts: summary.parts,
           materials: summary.materials,
+          morphTargets: summary.morphTargets,
+          rig: summary.rig,
           glRenderer: getGlInfo(),
         };
       } finally {
@@ -115,6 +122,11 @@
 
       try {
         const summary = await viewer.loadGlb(glbUrl);
+        viewer.applyExamState({
+          examAction: opts.examAction || 'neutral',
+          severity: opts.severity !== undefined ? opts.severity : 0.5,
+          morphWeights: opts.morphWeights || null,
+        });
         const images = {};
         for (const view of views) {
           viewer.setView(view);
@@ -127,6 +139,8 @@
           height: size,
           parts: summary.parts,
           materials: summary.materials,
+          morphTargets: summary.morphTargets,
+          rig: summary.rig,
           glRenderer: getGlInfo(),
         };
       } finally {

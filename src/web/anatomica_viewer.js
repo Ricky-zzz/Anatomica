@@ -321,11 +321,28 @@ function createMaterialForTag(tag, obj) {
   }
 }
 
+function buildRigDefaults(assetExtras) {
+  const rig = assetExtras?.anatomica_rig || {};
+  return {
+    target_names: Array.isArray(rig.target_names) ? rig.target_names : [],
+    smile_left_gain: typeof rig.smile_left_gain === 'number' ? rig.smile_left_gain : 1.0,
+    smile_right_gain: typeof rig.smile_right_gain === 'number' ? rig.smile_right_gain : 1.0,
+    brow_left_gain: typeof rig.brow_left_gain === 'number' ? rig.brow_left_gain : 1.0,
+    brow_right_gain: typeof rig.brow_right_gain === 'number' ? rig.brow_right_gain : 1.0,
+    blink_left_gain: typeof rig.blink_left_gain === 'number' ? rig.blink_left_gain : 1.0,
+    blink_right_gain: typeof rig.blink_right_gain === 'number' ? rig.blink_right_gain : 1.0,
+    has_severity_deltas: Boolean(rig.has_severity_deltas),
+    signs_summary: Array.isArray(rig.signs_summary) ? rig.signs_summary : [],
+  };
+}
+
 export function upgradeGltfMaterials(root) {
   const summary = {
     hasShirt: false,
     parts: [],
     materials: {},
+    morphTargets: new Set(),
+    morphBindings: [],
   };
 
   root.traverse((obj) => {
@@ -335,6 +352,17 @@ export function upgradeGltfMaterials(root) {
     }
     if (obj.geometry && !obj.geometry.attributes?.normal) {
       obj.geometry.computeVertexNormals();
+    }
+
+    if (obj.morphTargetDictionary && obj.morphTargetInfluences) {
+      summary.morphBindings.push({
+        mesh: obj,
+        dict: obj.morphTargetDictionary,
+        influences: obj.morphTargetInfluences,
+      });
+      for (const tName of Object.keys(obj.morphTargetDictionary)) {
+        summary.morphTargets.add(tName);
+      }
     }
 
     const tag = resolveMaterialTag(obj);
@@ -352,6 +380,7 @@ export function upgradeGltfMaterials(root) {
     summary.materials[partName] = tag || 'legacy';
   });
 
+  summary.morphTargets = Array.from(summary.morphTargets);
   return summary;
 }
 
@@ -494,9 +523,142 @@ export function createAnatomicaViewer(container, options = {}) {
   }
 
   let currentRoot = null;
+  let currentRig = buildRigDefaults(null);
+  let morphBindings = [];
+  const currentMorphWeights = Object.create(null);
+  let examAction = 'neutral';
+  let penlightEnabled = false;
+  let pointerHovering = false;
+  const pointerNorm = { x: 0, y: 0 };
+  let severity01 = 0.5;
+  let explicitMorphOverrides = null;
   let hasShirt = true;
   let alive = true;
   let resizeObs = null;
+
+  // Optional visual penlight indicator inside viewer container
+  let penlightDot = null;
+  if (interactive) {
+    if (getComputedStyle(container).position === 'static') {
+      container.style.position = 'relative';
+    }
+    penlightDot = document.createElement('div');
+    penlightDot.style.cssText =
+      'position:absolute;width:14px;height:14px;border-radius:9999px;pointer-events:none;' +
+      'background:radial-gradient(circle,#fffef0 0%,#fde047 55%,rgba(250,204,21,0) 100%);' +
+      'box-shadow:0 0 12px 3px rgba(250,204,21,0.7);transform:translate(-50%,-50%);display:none;z-index:5;';
+    container.appendChild(penlightDot);
+  }
+
+  const onPointerMove = (ev) => {
+    if (!penlightEnabled) return;
+    const rect = renderer.domElement.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return;
+    const nx = ((ev.clientX - rect.left) / rect.width) * 2.0 - 1.0;
+    const ny = -(((ev.clientY - rect.top) / rect.height) * 2.0 - 1.0);
+    pointerNorm.x = Math.max(-1.0, Math.min(1.0, nx));
+    pointerNorm.y = Math.max(-1.0, Math.min(1.0, ny));
+    pointerHovering = true;
+    if (penlightDot) {
+      penlightDot.style.left = `${ev.clientX - rect.left}px`;
+      penlightDot.style.top = `${ev.clientY - rect.top}px`;
+      penlightDot.style.display = 'block';
+    }
+  };
+  const onPointerLeave = () => {
+    pointerHovering = false;
+  };
+  if (interactive) {
+    renderer.domElement.addEventListener('pointermove', onPointerMove);
+    renderer.domElement.addEventListener('pointerleave', onPointerLeave);
+  }
+
+  const setMorphDirect = (weightsObj) => {
+    for (const binding of morphBindings) {
+      binding.influences.fill(0.0);
+      if (!weightsObj) continue;
+      for (const [tName, val] of Object.entries(weightsObj)) {
+        const idx = binding.dict[tName];
+        if (idx !== undefined) {
+          binding.influences[idx] = Number(val) || 0.0;
+        }
+      }
+    }
+  };
+
+  const computeTargetWeights = (tSec, allowIdleBlink) => {
+    const out = {
+      blink_left: 0,
+      blink_right: 0,
+      smile_left: 0,
+      smile_right: 0,
+      brow_left: 0,
+      brow_right: 0,
+      jaw_open: 0,
+      gaze_left: 0,
+      gaze_right: 0,
+      gaze_up: 0,
+      gaze_down: 0,
+      severity_mild: 0,
+      severity_severe: 0,
+    };
+
+    if (severity01 < 0.5) {
+      out.severity_mild = (0.5 - severity01) * 2.0;
+    } else if (severity01 > 0.5) {
+      out.severity_severe = (severity01 - 0.5) * 2.0;
+    }
+
+    if (examAction === 'smile') {
+      out.smile_left = currentRig.smile_left_gain;
+      out.smile_right = currentRig.smile_right_gain;
+    } else if (examAction === 'brow_raise') {
+      out.brow_left = currentRig.brow_left_gain;
+      out.brow_right = currentRig.brow_right_gain;
+    } else if (examAction === 'jaw_open') {
+      out.jaw_open = 1.0;
+    } else if (examAction === 'blink') {
+      out.blink_left = currentRig.blink_left_gain;
+      out.blink_right = currentRig.blink_right_gain;
+    }
+
+    if (allowIdleBlink && examAction !== 'blink') {
+      const cycle = tSec % 4.4;
+      if (cycle < 0.22) {
+        const s = Math.sin((Math.PI * cycle) / 0.22);
+        const pulse = s * s;
+        out.blink_left = Math.max(out.blink_left, pulse * currentRig.blink_left_gain);
+        out.blink_right = Math.max(out.blink_right, pulse * currentRig.blink_right_gain);
+      }
+    }
+
+    if (penlightEnabled) {
+      let gx = pointerNorm.x;
+      let gy = pointerNorm.y;
+      if (!pointerHovering) {
+        gx = 0.82 * Math.sin(tSec * 1.35);
+        gy = 0.55 * Math.sin(tSec * 0.68);
+        if (penlightDot) {
+          const w = renderer.domElement.clientWidth || initialW;
+          const h = renderer.domElement.clientHeight || initialH;
+          penlightDot.style.left = `${(0.5 + 0.35 * gx) * w}px`;
+          penlightDot.style.top = `${(0.45 - 0.28 * gy) * h}px`;
+          penlightDot.style.display = 'block';
+        }
+      }
+      if (gx >= 0) out.gaze_left = Math.min(gx, 1.0);
+      else out.gaze_right = Math.min(-gx, 1.0);
+      if (gy >= 0) out.gaze_up = Math.min(gy, 1.0);
+      else out.gaze_down = Math.min(-gy, 1.0);
+    }
+
+    if (explicitMorphOverrides) {
+      for (const [k, v] of Object.entries(explicitMorphOverrides)) {
+        out[k] = Number(v) || 0.0;
+      }
+    }
+    return out;
+  };
 
   const setView = (view = 'front') => {
     const preset = getCameraPreset(view, hasShirt);
@@ -534,6 +696,8 @@ export function createAnatomicaViewer(container, options = {}) {
       disposeObject3DResources(currentRoot);
       currentRoot = null;
     }
+    morphBindings = [];
+    currentRig = buildRigDefaults(null);
   };
 
   const loadGlb = (glbUrl) =>
@@ -543,11 +707,22 @@ export function createAnatomicaViewer(container, options = {}) {
         (gltf) => {
           disposeCurrentModel();
           const summary = upgradeGltfMaterials(gltf.scene);
+          currentRig = buildRigDefaults(gltf.asset?.extras);
+          morphBindings = summary.morphBindings || [];
           hasShirt = summary.hasShirt;
           currentRoot = gltf.scene;
           scene.add(currentRoot);
           setView('front');
-          resolve(summary);
+          for (const k of Object.keys(currentMorphWeights)) {
+            currentMorphWeights[k] = 0;
+          }
+          resolve({
+            hasShirt: summary.hasShirt,
+            parts: summary.parts,
+            materials: summary.materials,
+            morphTargets: summary.morphTargets,
+            rig: currentRig,
+          });
         },
         undefined,
         (err) => reject(err || new Error(`Failed to load GLB: ${glbUrl}`))
@@ -558,9 +733,21 @@ export function createAnatomicaViewer(container, options = {}) {
     renderer.render(scene, camera);
   };
 
+  const applyExamState = ({ examAction: nextAction, severity, morphWeights } = {}) => {
+    if (nextAction !== undefined) examAction = nextAction || 'neutral';
+    if (severity !== undefined) severity01 = Math.max(0.0, Math.min(1.0, Number(severity)));
+    explicitMorphOverrides = morphWeights || null;
+    const weightsNow = computeTargetWeights(0, false);
+    Object.assign(currentMorphWeights, weightsNow);
+    setMorphDirect(weightsNow);
+  };
+
   if (interactive) {
-    const animate = () => {
+    let lastMs = performance.now();
+    const animate = (nowMs) => {
       if (!alive || !document.body.contains(renderer.domElement)) {
+        renderer.domElement.removeEventListener('pointermove', onPointerMove);
+        renderer.domElement.removeEventListener('pointerleave', onPointerLeave);
         if (resizeObs) resizeObs.disconnect();
         if (controls) controls.dispose();
         disposeCurrentModel();
@@ -570,14 +757,39 @@ export function createAnatomicaViewer(container, options = {}) {
         return;
       }
       requestAnimationFrame(animate);
+      const dt = Math.min(Math.max((nowMs - lastMs) / 1000.0, 0.001), 0.1);
+      lastMs = nowMs;
+      const tSec = nowMs / 1000.0;
+
+      if (currentRoot) {
+        const breath = Math.sin(tSec * 1.55);
+        currentRoot.position.y = breath * 0.0035;
+        currentRoot.rotation.x = Math.sin(tSec * 1.55 - 0.5) * 0.005;
+
+        const targetW = computeTargetWeights(tSec, true);
+        const alpha = 1.0 - Math.exp(-16.0 * dt);
+        for (const [k, tv] of Object.entries(targetW)) {
+          const prev = currentMorphWeights[k] || 0.0;
+          currentMorphWeights[k] = prev + (tv - prev) * alpha;
+        }
+        setMorphDirect(currentMorphWeights);
+      }
+
       if (controls) controls.update();
       renderer.render(scene, camera);
     };
-    animate();
+    requestAnimationFrame(animate);
   }
 
   const dispose = () => {
     alive = false;
+    if (interactive) {
+      renderer.domElement.removeEventListener('pointermove', onPointerMove);
+      renderer.domElement.removeEventListener('pointerleave', onPointerLeave);
+    }
+    if (penlightDot && penlightDot.parentNode) {
+      penlightDot.parentNode.removeChild(penlightDot);
+    }
     if (resizeObs) resizeObs.disconnect();
     if (controls) controls.dispose();
     disposeCurrentModel();
@@ -592,6 +804,23 @@ export function createAnatomicaViewer(container, options = {}) {
     renderer,
     controls,
     setView,
+    setExamAction(action) {
+      examAction = action || 'neutral';
+    },
+    setPenlight(enabled) {
+      penlightEnabled = Boolean(enabled);
+      if (!penlightEnabled) {
+        pointerHovering = false;
+        if (penlightDot) penlightDot.style.display = 'none';
+      }
+    },
+    setSeverity(val01) {
+      severity01 = Math.max(0.0, Math.min(1.0, Number(val01)));
+    },
+    getRigInfo() {
+      return currentRig;
+    },
+    applyExamState,
     setBackgroundHex(hex) {
       scene.background = new THREE.Color(hex);
     },
@@ -651,12 +880,23 @@ export function registerGlobalViewerHooks() {
 
     container._dispose = viewer.dispose;
     container._resetView = (mode) => viewer.setView(mode);
+    container._setExamAction = (action) => viewer.setExamAction(action);
+    container._setPenlight = (enabled) => viewer.setPenlight(enabled);
+    container._setSeverity = (val01) => viewer.setSeverity(val01);
+    container._getRigInfo = () => viewer.getRigInfo();
 
-    viewer.loadGlb(glbUrl).catch(() => {
-      if (fallbackPngUrl) {
-        viewer.dispose();
-        container.innerHTML = `<img src="${fallbackPngUrl}" class="output-img" />`;
-      }
-    });
+    viewer
+      .loadGlb(glbUrl)
+      .then((summary) => {
+        if (typeof options.onLoaded === 'function') {
+          options.onLoaded(summary);
+        }
+      })
+      .catch(() => {
+        if (fallbackPngUrl) {
+          viewer.dispose();
+          container.innerHTML = `<img src="${fallbackPngUrl}" class="output-img" />`;
+        }
+      });
   };
 }

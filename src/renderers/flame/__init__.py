@@ -16,6 +16,7 @@ from .attachments import (
     build_cornea_meshes,
     build_shirt_bust_meshes,
     build_wet_secretion_meshes,
+    get_active_surface_attachments,
     load_attachment,
 )
 from .export import (
@@ -30,6 +31,23 @@ from .export import (
     render_schematic_mesh,
     split_mesh_on_uv_seams,
     split_mesh_on_uv_seams_indices,
+)
+from .expressions import (
+    MORPH_TARGET_NAMES,
+    build_clinical_animation_profile,
+    build_head_expression_deltas_5k,
+    compute_scene_morph_targets,
+)
+from .lbs import (
+    JOINT_JAW,
+    JOINT_LEFT_EYE,
+    JOINT_NECK,
+    JOINT_RIGHT_EYE,
+    JOINT_ROOT,
+    apply_flame_lbs,
+    compute_joints,
+    rodrigues,
+    rotate_points_about_joint,
 )
 from .model import (
     AGE_DEFAULT_YEARS,
@@ -70,17 +88,31 @@ from .subdiv import LoopSubdivOperator, build_loop_subdivision_operator
 
 __all__ = [
     "AGE_DEFAULT_YEARS",
+    "JOINT_JAW",
+    "JOINT_LEFT_EYE",
+    "JOINT_NECK",
+    "JOINT_RIGHT_EYE",
+    "JOINT_ROOT",
     "MONK_PALETTE",
+    "MORPH_TARGET_NAMES",
     "LoopSubdivOperator",
     "SkinPBRResult",
     "SurfaceAttachment",
+    "apply_flame_lbs",
     "attachments_available",
     "bind_points_to_surface",
     "build_anatomical_attachments",
+    "build_clinical_animation_profile",
     "build_cornea_meshes",
+    "build_head_expression_deltas_5k",
     "build_shirt_bust_meshes",
     "build_wet_secretion_meshes",
+    "compute_joints",
+    "compute_scene_morph_targets",
+    "get_active_surface_attachments",
     "load_attachment",
+    "rodrigues",
+    "rotate_points_about_joint",
     "render_scene_multiview",
     "ciede2000",
     "compose_skin_pbr",

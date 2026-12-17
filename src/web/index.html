@@ -443,9 +443,11 @@
           </div>
           <div id="explore-3d-controls" class="viewer-controls hidden">
             <button type="button" onclick="resetExplore3DView('front')" class="viewer-btn">front</button>
-            <button type="button" onclick="resetExplore3DView('left')" class="viewer-btn">left</button>
-            <button type="button" onclick="resetExplore3DView('right')" class="viewer-btn">right</button>
+            <button type="button" onclick="resetExplore3DView('left')" class="viewer-btn">L 3/4</button>
+            <button type="button" onclick="resetExplore3DView('right')" class="viewer-btn">R 3/4</button>
             <button type="button" onclick="resetExplore3DView('angle')" class="viewer-btn">angle</button>
+            <button type="button" onclick="resetExplore3DView('eyes')" class="viewer-btn">eyes</button>
+            <button type="button" onclick="resetExplore3DView('mouth')" class="viewer-btn">mouth</button>
             <button type="button" onclick="toggleExplore3DMode()" id="explore-3d-toggle-btn" class="viewer-btn viewer-btn--inverted">png</button>
           </div>
           <a id="explore-download-link" href="#" download class="viewer-btn hidden">download ↓</a>
@@ -459,6 +461,19 @@
           <div id="explore-img-fallback" class="explore-status-msg hidden">Image could not be loaded. Refresh the page or make sure the local server is running.</div>
         </div>
         <div id="explore-3d-stage" class="explore-3d-stage hidden"></div>
+        <div id="explore-exam-bar" class="explore-exam-bar hidden" aria-label="Clinical exam animations">
+          <button type="button" data-exam-btn="neutral" onclick="setExploreExamAction('neutral')" class="viewer-btn viewer-btn--inverted">Relax</button>
+          <button type="button" data-exam-btn="smile" onclick="setExploreExamAction('smile')" class="viewer-btn">Smile</button>
+          <button type="button" data-exam-btn="brow_raise" onclick="setExploreExamAction('brow_raise')" class="viewer-btn">Raise brows</button>
+          <button type="button" data-exam-btn="jaw_open" onclick="setExploreExamAction('jaw_open')" class="viewer-btn">Open jaw</button>
+          <button type="button" id="explore-penlight-btn" onclick="toggleExplorePenlight()" class="viewer-btn">Follow penlight</button>
+          <span class="explore-exam-divider" aria-hidden="true"></span>
+          <label for="explore-severity-slider" class="explore-severity-wrap">
+            <span class="micro-label">mild</span>
+            <input type="range" id="explore-severity-slider" class="explore-severity-slider" min="0" max="100" value="50" oninput="setExplore3DSeverity(this.value)" aria-label="Severity slider" />
+            <span class="micro-label">severe</span>
+          </label>
+        </div>
       </div>
     </div>
   </div>
@@ -1747,6 +1762,7 @@
       document.getElementById('explore-modal-hint').textContent = 'scroll or +/- to zoom · drag to pan · double-click to toggle zoom';
       document.getElementById('explore-img-controls').classList.remove('hidden');
       document.getElementById('explore-3d-controls').classList.add('hidden');
+      document.getElementById('explore-exam-bar')?.classList.add('hidden');
       document.getElementById('explore-img-viewport').classList.remove('hidden');
       document.getElementById('explore-3d-stage').classList.add('hidden');
 
@@ -1778,6 +1794,12 @@
       document.getElementById('explore-3d-controls').classList.remove('hidden');
       document.getElementById('explore-img-viewport').classList.add('hidden');
       document.getElementById('explore-3d-stage').classList.remove('hidden');
+      document.getElementById('explore-exam-bar')?.classList.remove('hidden');
+      exploreState.examAction = 'neutral';
+      exploreState.penlight = false;
+      updateExploreExamButtons();
+      const sevSlider = document.getElementById('explore-severity-slider');
+      if (sevSlider) sevSlider.value = '50';
       const toggleBtn = document.getElementById('explore-3d-toggle-btn');
       if (toggleBtn) toggleBtn.textContent = 'png';
 
@@ -1800,6 +1822,32 @@
       });
     }
 
+    function updateExploreExamButtons() {
+      const action = exploreState.examAction || 'neutral';
+      document.querySelectorAll('[data-exam-btn]').forEach((btn) => {
+        btn.classList.toggle('viewer-btn--inverted', btn.getAttribute('data-exam-btn') === action);
+      });
+      const penBtn = document.getElementById('explore-penlight-btn');
+      if (penBtn) penBtn.classList.toggle('viewer-btn--inverted', Boolean(exploreState.penlight));
+    }
+
+    function setExploreExamAction(action) {
+      exploreState.examAction = action || 'neutral';
+      updateExploreExamButtons();
+      document.getElementById('explore-3d-stage')?._setExamAction?.(exploreState.examAction);
+    }
+
+    function toggleExplorePenlight() {
+      exploreState.penlight = !exploreState.penlight;
+      updateExploreExamButtons();
+      document.getElementById('explore-3d-stage')?._setPenlight?.(exploreState.penlight);
+    }
+
+    function setExplore3DSeverity(val0to100) {
+      const v01 = Math.max(0, Math.min(1, Number(val0to100) / 100));
+      document.getElementById('explore-3d-stage')?._setSeverity?.(v01);
+    }
+
     function resetExplore3DView(view) {
       document.getElementById('explore-3d-stage')?._resetView?.(view);
     }
@@ -1808,10 +1856,12 @@
       const stage3d = document.getElementById('explore-3d-stage');
       const vpImg = document.getElementById('explore-img-viewport');
       const imgCtrl = document.getElementById('explore-img-controls');
+      const examBar = document.getElementById('explore-exam-bar');
       const toggleBtn = document.getElementById('explore-3d-toggle-btn');
       if (!exploreState.showingPng) {
         exploreState.showingPng = true;
         stage3d.classList.add('hidden');
+        examBar?.classList.add('hidden');
         vpImg.classList.remove('hidden');
         imgCtrl.classList.remove('hidden');
         if (toggleBtn) toggleBtn.textContent = '3d';
@@ -1823,6 +1873,7 @@
         vpImg.classList.add('hidden');
         imgCtrl.classList.add('hidden');
         stage3d.classList.remove('hidden');
+        examBar?.classList.remove('hidden');
         if (toggleBtn) toggleBtn.textContent = 'png';
         document.getElementById('explore-modal-hint').textContent = 'drag to orbit · scroll to zoom · right-drag to pan';
       }
@@ -1830,6 +1881,7 @@
 
     function closeLightbox() {
       document.getElementById('img-modal')?.classList.add('hidden');
+      document.getElementById('explore-exam-bar')?.classList.add('hidden');
       document.body.style.overflow = '';
       if (window.dispose3DViewer) window.dispose3DViewer('explore-3d-stage');
     }
@@ -2019,6 +2071,9 @@
     window.adjustExploreZoom = adjustExploreZoom;
     window.resetExploreZoom = resetExploreZoom;
     window.resetExplore3DView = resetExplore3DView;
+    window.setExploreExamAction = setExploreExamAction;
+    window.toggleExplorePenlight = toggleExplorePenlight;
+    window.setExplore3DSeverity = setExplore3DSeverity;
     window.toggleExplore3DMode = toggleExplore3DMode;
     window.closeLightbox = closeLightbox;
     window.confirmDeleteRun = confirmDeleteRun;
