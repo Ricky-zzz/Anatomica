@@ -415,17 +415,19 @@ def _make_backhead_skin_with_dark_cavities(
     return img
 
 
-def _make_sclera_cornea_texture(size: int = 256) -> Image.Image:
+def _make_sclera_cornea_texture(size: int = 256, iris_scale: float = 1.0) -> Image.Image:
     """Warm off-white sclera with an alpha-feathered transparent corneal window over M_Iris."""
     yy, xx = np.mgrid[0:size, 0:size].astype(np.float32)
     u = xx / max(size - 1, 1)
     v = 1.0 - yy / max(size - 1, 1)
     r = np.sqrt((u - 0.495) ** 2 + (v - 0.498) ** 2)
 
-    # Transparent corneal window inside r < 0.132, smoothly feathering into opaque sclera by r = 0.150
-    alpha = np.clip((r - 0.130) / 0.022, 0.08, 1.0)
+    scale = float(np.clip(iris_scale, 0.85, 1.28))
+    r_inner = 0.130 * scale
+    # Transparent corneal window inside r < r_inner, smoothly feathering into opaque sclera
+    alpha = np.clip((r - r_inner) / 0.022, 0.08, 1.0)
     # Subtle warm off-white sclera shading toward periphery
-    periph = np.clip((r - 0.15) / 0.35, 0.0, 1.0)
+    periph = np.clip((r - (r_inner + 0.02)) / 0.35, 0.0, 1.0)
     red = 244.0 - 12.0 * periph
     grn = 240.0 - 24.0 * periph
     blu = 236.0 - 28.0 * periph
@@ -434,14 +436,15 @@ def _make_sclera_cornea_texture(size: int = 256) -> Image.Image:
     return Image.fromarray(rgba, mode="RGBA")
 
 
-def _make_iris_texture(size: int = 256) -> Image.Image:
+def _make_iris_texture(size: int = 256, iris_scale: float = 1.0) -> Image.Image:
     """Clean radial warm-brown iris with dark limbal ring and crisp central pupil."""
     yy, xx = np.mgrid[0:size, 0:size].astype(np.float32)
     u = xx / max(size - 1, 1)
     v = 1.0 - yy / max(size - 1, 1)
     dx = u - 0.48
     dy = v - 0.49
-    r = np.sqrt(dx**2 + dy**2)
+    scale = float(np.clip(iris_scale, 0.85, 1.28))
+    r = np.sqrt(dx**2 + dy**2) / scale
     theta = np.arctan2(dy, dx)
 
     fibers = 0.5 + 0.5 * np.sin(theta * 34.0 + 3.0 * np.sin(theta * 7.0))
@@ -497,13 +500,18 @@ def export_phase1_preview_glb(
     skin_rgb: Tuple[int, int, int] = (218, 174, 142),
     identity_weights: Optional[Union[Mapping[Union[int, str], float], Sequence[float]]] = None,
     base_expression_weights: Optional[Mapping[str, float]] = None,
+    verts_cm: Optional[np.ndarray] = None,
+    iris_scale: float = 1.0,
 ) -> Path:
-    """Export a Phase 1 neutral ICT-FaceKit bust `.glb` with native FACS morph targets for Three.js verification."""
+    """Export an ICT-FaceKit bust `.glb` with native FACS morph targets for Three.js verification."""
     ict = model if model is not None else load_ict_model()
-    verts_cm = ict.deform_canonical(
-        identity_weights=identity_weights,
-        expression_weights=base_expression_weights,
-    )
+    if verts_cm is None:
+        verts_cm = ict.deform_canonical(
+            identity_weights=identity_weights,
+            expression_weights=base_expression_weights,
+        )
+    else:
+        verts_cm = np.asarray(verts_cm, dtype=np.float32)
     welded_normals = ict.compute_welded_skin_normals(verts_cm)
 
     # Canonical FACS morph targets in cm for Phase 1 exit-gate verification (jawOpen, mouthSmile, brows, blinks, pupils)
@@ -525,8 +533,8 @@ def export_phase1_preview_glb(
 
     face_tex = _make_solid_skin_image(skin_rgb)
     bh_tex = _make_backhead_skin_with_dark_cavities(ict.submeshes["M_BackHead"], skin_rgb)
-    sclera_tex = _make_sclera_cornea_texture()
-    iris_tex = _make_iris_texture()
+    sclera_tex = _make_sclera_cornea_texture(iris_scale=iris_scale)
+    iris_tex = _make_iris_texture(iris_scale=iris_scale)
     lash_tex = _make_eyelash_strand_texture()
 
     for mat_name in ict.material_names:

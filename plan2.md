@@ -1,6 +1,6 @@
 # Anatomica — Plan 2: Game-Character 3D Realism & Animation-Ready Architecture (v3)
 
-> **Status:** **Planned & Locked — Not Started Yet.**
+> **Status:** **In Progress — Phases 1 & 2 Complete and Verified (`80/80` `pytest` tests passing); Phase 3 Next.**
 > **Predecessor:** [plan.md](plan.md) (**Plan 1 / Arm 2 v2**) is **complete and verified** (`67/67` `pytest` tests passing, Dual 3D Gate passed, Git tags `v1-preoral` and `v2-final` preserved, active runtime locked to v2).
 > **Scope & Timing:** Chansey HIS deploys in January, with faculty trial-and-error evaluation following after. Because there is no immediate deadline crunch, Plan 2 invests in true **game-character 3D realism** first so faculty acceptance is fast and the rig is cleanly prepared for future Nursing Informatics dynamic animations (breathing, coughing, and violent adverse-drug/seizure reactions).
 > **Explicit Deferrals:** Viewer backdrop stays untouched for now. Live 28-case benchmarking (`scripts/run_benchmark.py`), blinded faculty packets (`scripts/build_eval_packets.py`), Chansey HIS integration, and thesis manuscript edits remain held until Plan 2 (v3) passes manual browser inspection.
@@ -211,8 +211,8 @@ Once Phases 1–6 achieve faculty-ready realism, the `ICT-FaceKit` FACS morphs +
 
 ## 6. Acceptance Checklist Before Moving to Faculty Evaluation
 
-- [ ] **Phase 1:** MIT `ICT-FaceKit` assets fetched, SHA-256 logged in `assets/LICENSES.md`, `ict_model.npz` compiled and verified.
-- [ ] **Phase 2:** 9 demographic archetypes (`infant` → `elderly`, male & female) visually approved as natural, realistic humans.
+- [x] **Phase 1:** MIT `ICT-FaceKit` assets fetched, SHA-256 logged in `assets/LICENSES.md`, `ict_model.npz` compiled and verified.
+- [x] **Phase 2:** 9 demographic archetypes (`infant` → `elderly`, male & female) visually approved as natural, realistic humans.
 - [ ] **Phase 3:** Smooth youth skin (no lumpy pores on teen/child/infant), Monk 1–10 $\Delta E_{00}$ calibrated, real-time Skin SSS running at 60 FPS.
 - [ ] **Phase 4:** Realistic shaded eyes (`M_EyeOcclusion` + `M_EyeBlend`), fuller lower brows, natural oral cavity, and smoothed strand-textured hair with soft hairline transition.
 - [ ] **Phase 5:** All 11 signs + 5 `custom_cues` verified; natural wet `epiphora`/`rhinorrhea` without floating nose-ring beads.
