@@ -369,12 +369,12 @@ def run_full(
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Render Arm 2 contact-sheet grids (v1 or v2).")
+    parser = argparse.ArgumentParser(description="Render Arm 2 v2 contact-sheet grids.")
     parser.add_argument(
         "--engine",
-        choices=["v1", "v2"],
-        default=settings.arm2_engine,
-        help="Parametric engine version to run (default: ARM2_ENGINE setting).",
+        choices=["v2"],
+        default="v2",
+        help="Parametric engine version to run (v2 only).",
     )
     parser.add_argument(
         "--mode",

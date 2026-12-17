@@ -36,7 +36,7 @@ from src.pipeline.orchestrator import GenerationPipeline
 from src.renderers.flame import MONK_PALETTE, ciede2000, srgb_to_lab
 from src.utils.iqa import is_iqa_available, score_topiq_nr_face
 
-VALID_ARMS = ("arm1", "arm2_v1", "arm2_v2")
+VALID_ARMS = ("arm1", "arm2_v2")
 
 BENCHMARK_FIELDNAMES = [
     "case_id",
@@ -394,7 +394,7 @@ def run_benchmark(
 def main() -> None:
     parser = argparse.ArgumentParser(description="Run Anatomica Chapter 4 Comparative Benchmark")
     parser.add_argument("--cases", type=Path, default=BASE_DIR / "config" / "benchmark_cases.json")
-    parser.add_argument("--arms", type=str, default="arm1,arm2_v1,arm2_v2")
+    parser.add_argument("--arms", type=str, default="arm1,arm2_v2")
     parser.add_argument("--offline", action="store_true")
     parser.add_argument("--skip-iqa", action="store_true")
     parser.add_argument("--limit", type=int, default=None)

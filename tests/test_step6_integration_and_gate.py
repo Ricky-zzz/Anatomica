@@ -146,7 +146,7 @@ def test_benchmark_suite_coverage_and_offline_smoke(tmp_path):
 
     summary = run_benchmark(
         cases_path=Path("config/benchmark_cases.json"),
-        arms=("arm1", "arm2_v1", "arm2_v2"),
+        arms=("arm1", "arm2_v2"),
         offline=True,
         skip_iqa=True,
         limit=2,
@@ -156,8 +156,8 @@ def test_benchmark_suite_coverage_and_offline_smoke(tmp_path):
     assert csv_path.exists()
     with open(csv_path, newline="", encoding="utf-8") as f:
         rows = list(csv.DictReader(f))
-    assert len(rows) == 6
-    assert {r["arm"] for r in rows} == {"arm1", "arm2_v1", "arm2_v2"}
+    assert len(rows) == 4
+    assert {r["arm"] for r in rows} == {"arm1", "arm2_v2"}
     assert Path(tmp_path / "bench_smoke" / "benchmark_summary.json").exists()
 
 

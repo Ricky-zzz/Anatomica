@@ -78,8 +78,8 @@ class Settings(BaseSettings):
     @classmethod
     def _validate_arm2_engine(cls, value: str) -> str:
         normalized = (value or "").strip().lower()
-        if normalized not in {"v1", "v2"}:
-            raise ValueError(f"Unsupported ARM2_ENGINE '{value}'. Expected 'v1' or 'v2'.")
+        if normalized != "v2":
+            raise ValueError(f"Unsupported ARM2_ENGINE '{value}'. Only 'v2' is supported.")
         return normalized
 
     @field_validator("arm2_offscreen_backend")

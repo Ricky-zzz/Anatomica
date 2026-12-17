@@ -17,7 +17,6 @@ from src.renderers.flame import (
     map_schema_to_parameters,
 )
 from src.renderers.parametric import ParametricRenderer
-from src.renderers.parametric_v1 import ParametricRenderer as ParametricV1Renderer
 from src.schema.trait_schema import (
     AgeGroup,
     ClinicalSign,
@@ -36,22 +35,6 @@ requires_flame = pytest.mark.skipif(
     not (FLAME_PKL.exists() and SUBDIV_NPZ.exists()),
     reason="FLAME pickle or loop_subdiv_L1.npz not available",
 )
-
-
-def _v1_5k_verts(renderer: ParametricV1Renderer, schema: TraitSchema) -> np.ndarray:
-    flame_data = load_flame_model(FLAME_PKL)
-    masks = load_flame_masks(FLAME_DIR)
-    params = renderer.map_schema_to_parameters(schema)
-    verts, age_years, maturity, geriatric_strength = apply_base_betas_and_normalize(
-        flame_data, masks, schema, params
-    )
-    dummy_c = np.zeros((len(verts), 4), dtype=np.float64)
-    verts = renderer._apply_neoteny_sculpt(verts, masks, age_years, schema.age.value)
-    verts = renderer._apply_dimorphic_sculpt(
-        verts, masks, schema.sex.value, maturity, float(params.get("dimorphism_boost", 1.0))
-    )
-    verts = renderer._apply_geriatric_sculpt(verts, dummy_c, masks, geriatric_strength)
-    return verts
 
 
 def _v2_5k_verts(schema: TraitSchema, with_clinical: bool = False) -> np.ndarray:
@@ -104,15 +87,11 @@ def test_midline_pinch_fixed_in_v2_dimorphic_sculpt():
     params_f = map_schema_to_parameters(schema_f)
     v_before, _, mat_f, _ = apply_base_betas_and_normalize(flame_data, masks, schema_f, params_f)
 
-    v1_renderer = ParametricV1Renderer()
-    v1_after = v1_renderer._apply_dimorphic_sculpt(v_before.copy(), masks, "female", mat_f, 1.0)
     v2_after = apply_dimorphic_sculpt(v_before.copy(), masks, "female", mat_f, 1.0)
 
     # Check vertices away from exact numeric zero (|x| > 1e-3) for sign flips across x=0
     non_center = np.abs(v_before[:, 0]) > 1e-3
-    v1_crossovers = int(np.sum((v_before[non_center, 0] * v1_after[non_center, 0]) < 0.0))
     v2_crossovers = int(np.sum((v_before[non_center, 0] * v2_after[non_center, 0]) < 0.0))
-    assert v1_crossovers > 0, "Expected v1 np.sign sculpt to exhibit midline crossover"
     assert v2_crossovers == 0, f"v2 tanh sculpt had {v2_crossovers} midline crossovers"
 
     # Preserve demographic jaw separation (male > female)
@@ -128,35 +107,23 @@ def test_midline_pinch_fixed_in_v2_dimorphic_sculpt():
 
 
 @requires_flame
-def test_clinical_laterality_parity_with_v1():
-    masks = load_flame_masks(FLAME_DIR)
+def test_clinical_laterality_unilateral_isolation():
     base_schema = TraitSchema(sex=Sex.FEMALE, age=AgeGroup.ADULT, age_years=35.0, skin_tone=MonkSkinTone.MONK_04, signs=[])
-
-    v1_renderer = ParametricV1Renderer()
-    v1_neutral = _v1_5k_verts(v1_renderer, base_schema)
     v2_neutral = _v2_5k_verts(base_schema, with_clinical=True)
 
     for sign_id, region in [("ptosis", "eyelid"), ("facial_droop", "mouth")]:
         s_right = base_schema.model_copy(
             update={"signs": [ClinicalSign(sign=sign_id, severity=Severity.MODERATE, region=region, laterality=Laterality.RIGHT)]}
         )
-        params_r = map_schema_to_parameters(s_right)
         v2_right = _v2_5k_verts(s_right, with_clinical=True)
         delta_v2 = v2_right - v2_neutral
 
-        # Also apply identical clinical deformation on v1 neutral for delta parity
-        v1_right, _ = apply_clinical_deformations(v1_neutral.copy(), masks, params_r["blendshape_weights"])
-        delta_v1 = v1_right - v1_neutral
-
-        # Patient right is -X; patient left is +X (Gaussian tail at x=+0.05 matches v1)
+        # Patient right is -X; patient left is +X
         right_side = v2_neutral[:, 0] < -0.05
         left_side = v2_neutral[:, 0] > 0.05
         assert float(delta_v2[right_side, 1].min()) < -0.03
         assert float(np.max(np.abs(delta_v2[left_side]))) < 2.5e-3
         assert float(np.max(np.abs(delta_v2[right_side]))) > 20.0 * float(np.max(np.abs(delta_v2[left_side])))
-        # Clinical deformation engine produces equivalent unilateral displacement magnitudes
-        assert float(delta_v1[right_side, 1].min()) < -0.03
-        assert np.allclose(delta_v2, delta_v1, atol=1.5e-2)
 
 
 @requires_flame
