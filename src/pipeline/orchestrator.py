@@ -185,7 +185,7 @@ class GenerationPipeline:
         self.expander = ExpanderAgent(api_key=api_key, provider=llm_provider)
         self.verifier = VerifierAgent(api_key=api_key, provider=vlm_provider)
         self.diffusion_renderer = DiffusionRenderer(provider=image_provider)
-        self.arm2_engine = (arm2_engine or settings.arm2_engine or "v1").strip().lower()
+        self.arm2_engine = (arm2_engine or settings.arm2_engine or "v2").strip().lower()
         self.parametric_renderer = create_parametric_renderer(engine=self.arm2_engine)
 
     def parse_input(self, text: str) -> TraitSchema:
@@ -244,6 +244,7 @@ class GenerationPipeline:
         audit_payload = {
             "timestamp": datetime.now().isoformat(),
             "arm": arm_name,
+            "arm2_engine": self.arm2_engine if arm_choice == 1 else None,
             "input_text": schema.raw_input,
             "schema": schema.model_dump(),
             "render_metadata": render_result.metadata,
@@ -260,9 +261,11 @@ class GenerationPipeline:
 
         return {
             "arm": arm_name,
+            "arm2_engine": self.arm2_engine if arm_choice == 1 else None,
             "image_path": image_path,
             "json_path": json_path,
             "latency_ms": render_result.generation_time_ms,
+            "render_metadata": render_result.metadata,
             "verification": verification_report,
             "fixes_before_render": fixes_before_render,
         }
@@ -878,6 +881,7 @@ class GenerationPipeline:
                         "timestamp": datetime.now().isoformat(),
                         "run_id": run_id,
                         "arm": "arm2_parametric",
+                        "arm2_engine": self.arm2_engine,
                         "input_text": arm2_schema.raw_input,
                         "schema": arm2_schema.model_dump(),
                         "agent_traces": agent_traces,
@@ -896,6 +900,7 @@ class GenerationPipeline:
 
                 arm2_data = {
                     "arm": "arm2",
+                    "arm2_engine": self.arm2_engine,
                     "title": "Parametric 3D",
                     "status": "success" if render_res.error is None else "fallback",
                     "is_mock": bool(render_res.metadata.get("is_schematic")),
@@ -916,6 +921,9 @@ class GenerationPipeline:
                         "recall_rate": recall["recall_rate"],
                         "recall_label": recall["recall_label"],
                         "fixes_before_render": fixes_count,
+                        "offscreen_backend": render_res.metadata.get("offscreen_backend"),
+                        "pbr_applied": render_res.metadata.get("pbr_applied"),
+                        "morphs_applied": render_res.metadata.get("morphs_applied"),
                     },
                 }
                 with arm_results_lock:
@@ -979,6 +987,7 @@ class GenerationPipeline:
             "title": _make_short_title(prompt, schema),
             "prompt": prompt,
             "mode": mode,
+            "arm2_engine": self.arm2_engine if "arm2" in selected_arms else None,
             "category": _classify_category(schema),
             "model": active_model,
             "temperature": active_temp,

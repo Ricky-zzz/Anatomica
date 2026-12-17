@@ -28,7 +28,7 @@ def _sha256(path: Path) -> str:
 
 def test_settings_arm2_engine_validation():
     s_default = Settings(_env_file=None)
-    assert s_default.arm2_engine == "v1"
+    assert s_default.arm2_engine == "v2"
 
     s_v1 = Settings(_env_file=None, ARM2_ENGINE=" V1 ")
     assert s_v1.arm2_engine == "v1"

@@ -565,12 +565,18 @@ def export_runs_csv() -> str:
             "arm2_accuracy_passed",
             "arm2_recall_label",
             "arm2_fixes",
+            "arm2_engine",
+            "arm2_offscreen_backend",
         ]
     )
     for r in runs:
         arms = r.get("arms") or {}
+        arm2 = arms.get("arm2") or {}
         m1 = (arms.get("arm1") or {}).get("metrics") or {}
-        m2 = (arms.get("arm2") or {}).get("metrics") or {}
+        m2 = arm2.get("metrics") or {}
+        rm2 = arm2.get("render_metadata") or {}
+        arm2_eng = arm2.get("arm2_engine") or r.get("arm2_engine") or ""
+        arm2_backend = m2.get("offscreen_backend") or rm2.get("offscreen_backend") or ""
         writer.writerow(
             [
                 r.get("run_id", ""),
@@ -592,6 +598,8 @@ def export_runs_csv() -> str:
                 m2.get("accuracy_passed", ""),
                 m2.get("recall_label", ""),
                 m2.get("fixes_before_render", ""),
+                arm2_eng,
+                arm2_backend,
             ]
         )
     return buf.getvalue()

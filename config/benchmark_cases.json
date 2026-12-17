@@ -1,0 +1,261 @@
+{
+  "version": "1.0.0",
+  "description": "Fixed 28-case clinical benchmark suite for Anatomica Chapter 4 evaluation (single signs, multi-sign syndromes, Monk 1-10 equity sweep, and open-ended custom cues).",
+  "cases": [
+    {
+      "id": "ss_01_jaundice",
+      "category": "Color",
+      "prompt": "adult male with moderate jaundice and yellow sclerae, monk_4",
+      "expected_monk": "monk_4",
+      "skin_tone_specified": true,
+      "expected_signs": [{"sign": "jaundice", "laterality": null}]
+    },
+    {
+      "id": "ss_02_pallor",
+      "category": "Color",
+      "prompt": "adolescent female with severe pallor and pale lips, monk_3",
+      "expected_monk": "monk_3",
+      "skin_tone_specified": true,
+      "expected_signs": [{"sign": "pallor", "laterality": null}]
+    },
+    {
+      "id": "ss_03_cyanosis",
+      "category": "Color",
+      "prompt": "infant female with central cyanosis of the lips, monk_2",
+      "expected_monk": "monk_2",
+      "skin_tone_specified": true,
+      "expected_signs": [{"sign": "cyanosis", "laterality": null}]
+    },
+    {
+      "id": "ss_04_flushing",
+      "category": "Color",
+      "prompt": "child male with moderate facial flushing across both cheeks, monk_4",
+      "expected_monk": "monk_4",
+      "skin_tone_specified": true,
+      "expected_signs": [{"sign": "flushing", "laterality": null}]
+    },
+    {
+      "id": "ss_05_periorbital_edema",
+      "category": "Structural",
+      "prompt": "child female with moderate periorbital edema around both eyes, monk_5",
+      "expected_monk": "monk_5",
+      "skin_tone_specified": true,
+      "expected_signs": [{"sign": "periorbital_edema", "laterality": null}]
+    },
+    {
+      "id": "ss_06_diaphoresis",
+      "category": "Structural",
+      "prompt": "adult male with severe diaphoresis and beads of sweat on the forehead, monk_6",
+      "expected_monk": "monk_6",
+      "skin_tone_specified": true,
+      "expected_signs": [{"sign": "diaphoresis", "laterality": null}]
+    },
+    {
+      "id": "ss_07_glassy_eyes",
+      "category": "Structural",
+      "prompt": "geriatric female with glassy eyes, monk_4",
+      "expected_monk": "monk_4",
+      "skin_tone_specified": true,
+      "expected_signs": [{"sign": "glassy_eyes", "laterality": null}]
+    },
+    {
+      "id": "ss_08_ptosis_right",
+      "category": "Asymmetric",
+      "prompt": "geriatric male with moderate right eyelid ptosis, monk_5",
+      "expected_monk": "monk_5",
+      "skin_tone_specified": true,
+      "expected_signs": [{"sign": "ptosis", "laterality": "right"}]
+    },
+    {
+      "id": "ss_09_facial_droop_left",
+      "category": "Asymmetric",
+      "prompt": "adult female with severe left facial droop, monk_4",
+      "expected_monk": "monk_4",
+      "skin_tone_specified": true,
+      "expected_signs": [{"sign": "facial_droop", "laterality": "left"}]
+    },
+    {
+      "id": "ss_10_rhinorrhea",
+      "category": "Secretion",
+      "prompt": "child male with mild rhinorrhea below the nostrils, monk_3",
+      "expected_monk": "monk_3",
+      "skin_tone_specified": true,
+      "expected_signs": [{"sign": "rhinorrhea", "laterality": null}]
+    },
+    {
+      "id": "ss_11_epiphora_right",
+      "category": "Asymmetric",
+      "prompt": "adult female with epiphora tearing on the right eye, monk_4",
+      "expected_monk": "monk_4",
+      "skin_tone_specified": true,
+      "expected_signs": [{"sign": "epiphora", "laterality": "right"}]
+    },
+    {
+      "id": "ms_12_bells_palsy_right",
+      "category": "Asymmetric",
+      "prompt": "adult female with right facial droop and epiphora on the right eye, monk_4",
+      "expected_monk": "monk_4",
+      "skin_tone_specified": true,
+      "expected_signs": [
+        {"sign": "facial_droop", "laterality": "right"},
+        {"sign": "epiphora", "laterality": "right"}
+      ]
+    },
+    {
+      "id": "ms_13_hepatic_failure",
+      "category": "Multi-sign",
+      "prompt": "elderly male with jaundice, pale lips, and severe left eyelid ptosis, monk_5",
+      "expected_monk": "monk_5",
+      "skin_tone_specified": true,
+      "expected_signs": [
+        {"sign": "jaundice", "laterality": null},
+        {"sign": "pallor", "laterality": null},
+        {"sign": "ptosis", "laterality": "left"}
+      ]
+    },
+    {
+      "id": "ms_14_high_fever",
+      "category": "Multi-sign",
+      "prompt": "adult male presenting with facial flushing, diaphoresis, and glassy eyes, monk_6",
+      "expected_monk": "monk_6",
+      "skin_tone_specified": true,
+      "expected_signs": [
+        {"sign": "flushing", "laterality": null},
+        {"sign": "diaphoresis", "laterality": null},
+        {"sign": "glassy_eyes", "laterality": null}
+      ]
+    },
+    {
+      "id": "ms_15_hypoxic_distress",
+      "category": "Multi-sign",
+      "prompt": "geriatric female with central cyanosis, pallor, and diaphoresis, monk_3",
+      "expected_monk": "monk_3",
+      "skin_tone_specified": true,
+      "expected_signs": [
+        {"sign": "cyanosis", "laterality": null},
+        {"sign": "pallor", "laterality": null},
+        {"sign": "diaphoresis", "laterality": null}
+      ]
+    },
+    {
+      "id": "ms_16_pediatric_nephrotic",
+      "category": "Multi-sign",
+      "prompt": "young boy with severe periorbital edema and pallor, monk_4",
+      "expected_monk": "monk_4",
+      "skin_tone_specified": true,
+      "expected_signs": [
+        {"sign": "periorbital_edema", "laterality": null},
+        {"sign": "pallor", "laterality": null}
+      ]
+    },
+    {
+      "id": "ms_17_horner_syndrome",
+      "category": "Asymmetric",
+      "prompt": "adult male with right eyelid ptosis and unilateral flushing, monk_2",
+      "expected_monk": "monk_2",
+      "skin_tone_specified": true,
+      "expected_signs": [
+        {"sign": "ptosis", "laterality": "right"},
+        {"sign": "flushing", "laterality": null}
+      ]
+    },
+    {
+      "id": "ms_18_pediatric_uri",
+      "category": "Multi-sign",
+      "prompt": "young girl with rhinorrhea, glassy eyes, and bilateral epiphora, monk_5",
+      "expected_monk": "monk_5",
+      "skin_tone_specified": true,
+      "expected_signs": [
+        {"sign": "rhinorrhea", "laterality": null},
+        {"sign": "glassy_eyes", "laterality": null},
+        {"sign": "epiphora", "laterality": "bilateral"}
+      ]
+    },
+    {
+      "id": "ms_19_stroke_droop_ptosis",
+      "category": "Asymmetric",
+      "prompt": "geriatric female with left facial droop and left eyelid ptosis, monk_7",
+      "expected_monk": "monk_7",
+      "skin_tone_specified": true,
+      "expected_signs": [
+        {"sign": "facial_droop", "laterality": "left"},
+        {"sign": "ptosis", "laterality": "left"}
+      ]
+    },
+    {
+      "id": "mk_20_monk1_jaundice",
+      "category": "Monk Equity",
+      "prompt": "adult female with jaundice and yellow sclerae, monk_1",
+      "expected_monk": "monk_1",
+      "skin_tone_specified": true,
+      "expected_signs": [{"sign": "jaundice", "laterality": null}]
+    },
+    {
+      "id": "mk_21_monk3_flushing",
+      "category": "Monk Equity",
+      "prompt": "adult female with moderate facial flushing and diaphoresis, monk_3",
+      "expected_monk": "monk_3",
+      "skin_tone_specified": true,
+      "expected_signs": [
+        {"sign": "flushing", "laterality": null},
+        {"sign": "diaphoresis", "laterality": null}
+      ]
+    },
+    {
+      "id": "mk_22_monk5_cyanosis",
+      "category": "Monk Equity",
+      "prompt": "adult male with central cyanosis of the lips, monk_5",
+      "expected_monk": "monk_5",
+      "skin_tone_specified": true,
+      "expected_signs": [{"sign": "cyanosis", "laterality": null}]
+    },
+    {
+      "id": "mk_23_monk7_pallor",
+      "category": "Monk Equity",
+      "prompt": "adult female with severe pallor and pale lips, monk_7",
+      "expected_monk": "monk_7",
+      "skin_tone_specified": true,
+      "expected_signs": [{"sign": "pallor", "laterality": null}]
+    },
+    {
+      "id": "mk_24_monk10_jaundice",
+      "category": "Monk Equity",
+      "prompt": "adult female with jaundice and yellow sclerae, monk_10",
+      "expected_monk": "monk_10",
+      "skin_tone_specified": true,
+      "expected_signs": [{"sign": "jaundice", "laterality": null}]
+    },
+    {
+      "id": "cc_25_cheek_swelling",
+      "category": "Custom Cue",
+      "prompt": "young boy with swollen left cheeks and teary eyes, monk_4",
+      "expected_monk": "monk_4",
+      "skin_tone_specified": true,
+      "expected_signs": [{"sign": "epiphora", "laterality": "bilateral"}]
+    },
+    {
+      "id": "cc_26_under_eye_scar",
+      "category": "Custom Cue",
+      "prompt": "adult female with a vertical scar under right eye bleeding and left cheek puffy, monk_4",
+      "expected_monk": "monk_4",
+      "skin_tone_specified": true,
+      "expected_signs": []
+    },
+    {
+      "id": "cc_27_bruise_temple",
+      "category": "Custom Cue",
+      "prompt": "adolescent male with a bruise on the left cheek and periorbital edema, monk_6",
+      "expected_monk": "monk_6",
+      "skin_tone_specified": true,
+      "expected_signs": [{"sign": "periorbital_edema", "laterality": null}]
+    },
+    {
+      "id": "cc_28_malar_rash",
+      "category": "Custom Cue",
+      "prompt": "adult female with butterfly rash across the cheeks, monk_5",
+      "expected_monk": "monk_5",
+      "skin_tone_specified": true,
+      "expected_signs": []
+    }
+  ]
+}

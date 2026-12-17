@@ -58,7 +58,7 @@ class Settings(BaseSettings):
     )
 
     # 3D Asset Configuration (Arm 2)
-    arm2_engine: str = Field(default="v1", validation_alias="ARM2_ENGINE")
+    arm2_engine: str = Field(default="v2", validation_alias="ARM2_ENGINE")
     arm2_offscreen_backend: str = Field(default="auto", validation_alias="ARM2_OFFSCREEN_BACKEND")
     arm2_render_size: int = Field(default=1024, validation_alias="ARM2_RENDER_SIZE")
     skin_texture_size: int = Field(default=1024, validation_alias="SKIN_TEXTURE_SIZE")
