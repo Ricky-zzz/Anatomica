@@ -28,6 +28,8 @@ assets/skin/*.npz
 assets/skin/masks/*
 assets/skin/wrinkles/*
 !assets/skin/.gitkeep
+assets/ict/*.npz
+!assets/ict/.gitkeep
 
 # Keep directories but not generated outputs in Git
 results/arm1/*
