@@ -18,6 +18,8 @@ __pycache__/
 assets/flame/*.pkl
 assets/flame/*.npz
 assets/flame/*.obj
+assets/third_party/*
+!assets/third_party/.gitkeep
 
 # Keep directories but not generated outputs in Git
 results/arm1/*
