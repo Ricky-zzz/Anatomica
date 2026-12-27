@@ -282,6 +282,11 @@ class _WebCaptureWorker:
                             "([url, views, opts]) => window.renderViews(url, views, opts)",
                             [task.payload["glb_url"], task.payload["views"], task.payload["opts"]],
                         )
+                    elif task.fn_name == "benchmark_fps":
+                        res = page.evaluate(
+                            "([url, opts]) => window.benchmarkGlbFps(url, opts)",
+                            [task.payload["glb_url"], task.payload["opts"]],
+                        )
                     else:
                         raise ValueError(f"Unknown web capture task: {task.fn_name}")
                     task.reply.put((True, res))
@@ -419,6 +424,32 @@ def capture_glb_multiview(
             with Image.open(BytesIO(png_bytes)) as im:
                 images[v_name] = im.convert("RGB")
         return images
+    finally:
+        _ASSET_REGISTRY.unregister_glb(token)
+
+
+def benchmark_glb_fps(
+    glb_path: Path,
+    size: int = 1024,
+    frames: int = 90,
+    view: str = "front",
+    bg_hex: int = 0xF4F6FA,
+    timeout_s: float = 45.0,
+) -> Dict[str, Any]:
+    """Measure live WebGL2 frame rate & shader compile health on a GLB in headless Chromium."""
+    glb_path = Path(glb_path)
+    if not glb_path.exists():
+        raise FileNotFoundError(f"GLB file not found: {glb_path}")
+
+    port = _ASSET_REGISTRY.ensure_started()
+    token = _ASSET_REGISTRY.register_glb(glb_path)
+    try:
+        opts = {"size": int(size), "frames": int(frames), "view": str(view), "bgHex": int(bg_hex)}
+        return _CAPTURE_WORKER.call(
+            "benchmark_fps",
+            {"glb_url": f"http://127.0.0.1:{port}/glb/{token}", "opts": opts},
+            timeout_s=timeout_s,
+        )
     finally:
         _ASSET_REGISTRY.unregister_glb(token)
 

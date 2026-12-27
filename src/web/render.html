@@ -148,6 +148,62 @@
       }
     };
 
+    window.benchmarkGlbFps = async function (glbUrl, opts = {}) {
+      const size = Number(opts.size || 1024);
+      const frames = Math.max(10, Number(opts.frames || 90));
+      const view = opts.view || 'front';
+      const bgHex = opts.bgHex !== undefined ? Number(opts.bgHex) : ANATOMICA_VIEWER_CONFIG.defaultBgHex;
+
+      stage.style.width = `${size}px`;
+      stage.style.height = `${size}px`;
+      viewer.resize(size, size);
+      viewer.setBackgroundHex(bgHex);
+
+      const shaderErrors = [];
+      const origErr = console.error;
+      const origWarn = console.warn;
+      const captureMsg = (args) => {
+        const msg = args.map((a) => String(a)).join(' ');
+        if (/shader|webgl|glsl|program info log|compile|link/i.test(msg)) {
+          shaderErrors.push(msg.slice(0, 400));
+        }
+      };
+      console.error = (...args) => { captureMsg(args); origErr.apply(console, args); };
+      console.warn = (...args) => { captureMsg(args); origWarn.apply(console, args); };
+
+      try {
+        await viewer.loadGlb(glbUrl);
+        viewer.setView(view);
+        // Warmup render + shader compile
+        await waitAndRender();
+        const gl = viewer.renderer.getContext();
+        gl.finish();
+
+        const t0 = performance.now();
+        for (let i = 0; i < frames; i++) {
+          const angle = Math.sin((i / frames) * Math.PI * 2.0) * 0.25;
+          viewer.camera.position.set(Math.sin(angle) * 3.15, -0.04, Math.cos(angle) * 3.15);
+          viewer.camera.lookAt(0, -0.04, 0);
+          viewer.renderNow();
+          await nextFrame();
+        }
+        gl.finish();
+        const elapsedMs = Math.max(1e-3, performance.now() - t0);
+        return {
+          frames,
+          elapsedMs: Number(elapsedMs.toFixed(2)),
+          fps: Number(((frames * 1000.0) / elapsedMs).toFixed(2)),
+          avgFrameMs: Number((elapsedMs / frames).toFixed(2)),
+          glRenderer: getGlInfo(),
+          shaderErrors,
+        };
+      } finally {
+        console.error = origErr;
+        console.warn = origWarn;
+        viewer.disposeCurrentModel();
+      }
+    };
+
     window.__anatomicaReady = true;
   </script>
 </body>

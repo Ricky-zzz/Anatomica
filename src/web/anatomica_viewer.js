@@ -32,6 +32,16 @@ function inferMaterialTagFromName(name) {
   const n = (name || '').toLowerCase();
   if (!n) return '';
   if (n.startsWith('eye_cornea')) return 'cornea';
+  if (n === 'm_scleraleft' || n === 'm_scleraright') return 'eye_sclera';
+  if (n === 'm_irisleft' || n === 'm_irisright') return 'eye_iris';
+  if (n === 'm_eyeblend') return 'eye_blend';
+  if (n === 'm_eyeocclusion') return 'eye_occlusion';
+  if (n === 'm_eyelashes') return 'eyelashes';
+  if (n.startsWith('m_lacrimalfluid')) return 'lacrimal_meniscus';
+  if (n.startsWith('wet_film_') || n.startsWith('ict_epiphora_') || n.startsWith('ict_rhinorrhea_') || n.startsWith('ict_sweat_')) return 'wet_film';
+  if (n.startsWith('ict_custom_blood_') || n.startsWith('ict_custom_bleeding_')) return 'wet_blood';
+  if (n === 'm_teeth') return 'teeth';
+  if (n === 'm_gumstongue') return 'mucosa';
   if (n === 'shirt_bust') return 'cloth';
   if (n === 'neck_skin_bridge') return 'skin_neck';
   if (n === 'eyelashes') return 'eyelashes';
@@ -80,14 +90,188 @@ function convertVertexColorsSRGBToLinear(geometry) {
   return true;
 }
 
+function applySkinSSSShader(mat, skinParams) {
+  const sssStrength = typeof skinParams.sss_strength === 'number' ? skinParams.sss_strength : 0.58;
+  const sssTintArr = Array.isArray(skinParams.sss_tint) && skinParams.sss_tint.length === 3
+    ? skinParams.sss_tint
+    : [1.0, 0.34, 0.22];
+  const sssAuxInAo = skinParams.sss_aux_in_ao !== false ? 1.0 : 0.0;
+
+  const uniforms = {
+    uSkinSssStrength: { value: sssStrength },
+    uSkinSssTint: { value: new THREE.Color(sssTintArr[0], sssTintArr[1], sssTintArr[2]) },
+    uSkinSssAuxInAo: { value: sssAuxInAo },
+  };
+  mat.userData._sssUniforms = uniforms;
+  mat.customProgramCacheKey = () => 'anatomica_skin_sss_v1';
+  mat.onBeforeCompile = (shader) => {
+    shader.uniforms.uSkinSssStrength = uniforms.uSkinSssStrength;
+    shader.uniforms.uSkinSssTint = uniforms.uSkinSssTint;
+    shader.uniforms.uSkinSssAuxInAo = uniforms.uSkinSssAuxInAo;
+
+    const sssPars = /* glsl */ `
+uniform float uSkinSssStrength;
+uniform vec3 uSkinSssTint;
+uniform float uSkinSssAuxInAo;
+vec2 gAnatomicaSkinAux;
+
+void RE_Direct_AnatomicaSkin(
+  const in IncidentLight directLight,
+  const in vec3 geometryPosition,
+  const in vec3 geometryNormal,
+  const in vec3 geometryViewDir,
+  const in vec3 geometryClearcoatNormal,
+  const in PhysicalMaterial material,
+  inout ReflectedLight reflectedLight
+) {
+  float rawNL = dot( geometryNormal, directLight.direction );
+  float dotNL = saturate( rawNL );
+  vec3 irradiance = dotNL * directLight.color;
+
+  #ifdef USE_CLEARCOAT
+    float dotNLcc = saturate( dot( geometryClearcoatNormal, directLight.direction ) );
+    vec3 ccIrradiance = dotNLcc * directLight.color;
+    clearcoatSpecularDirect += ccIrradiance * BRDF_GGX_Clearcoat( directLight.direction, geometryViewDir, geometryClearcoatNormal, material );
+  #endif
+  #ifdef USE_SHEEN
+    sheenSpecularDirect += irradiance * BRDF_Sheen( directLight.direction, geometryViewDir, geometryNormal, material.sheenColor, material.sheenRoughness );
+  #endif
+  reflectedLight.directSpecular += irradiance * BRDF_GGX( directLight.direction, geometryViewDir, geometryNormal, material );
+
+  float curv = clamp( gAnatomicaSkinAux.x, 0.0, 1.0 );
+  float thin = clamp( gAnatomicaSkinAux.y, 0.0, 1.0 );
+  float sssW = clamp( uSkinSssStrength, 0.0, 1.5 );
+
+  // Pre-integrated red-channel diffuse N.L wrap modulated by baked curvature & thickness
+  float wrapR = mix( 0.24, 0.62, curv ) * sssW;
+  float wrapG = wrapR * 0.42;
+  float wrapB = wrapR * 0.22;
+  vec3 wrapNL = vec3(
+    saturate( ( rawNL + wrapR ) / ( 1.0 + wrapR ) ),
+    saturate( ( rawNL + wrapG ) / ( 1.0 + wrapG ) ),
+    saturate( ( rawNL + wrapB ) / ( 1.0 + wrapB ) )
+  );
+  // Warm scatter tint peaks strictly along the shadow terminator (stays color-neutral on frontal cheeks)
+  float band = smoothstep( 0.48, 0.0, dotNL );
+  vec3 termMix = mix( vec3( dotNL ), wrapNL, band * clamp( 0.50 + 0.42 * sssW, 0.0, 1.0 ) );
+  // Subtle red-weighted dermal scatter bloom right at the shadow edge
+  float terminatorGlow = smoothstep( -0.35, 0.05, rawNL ) * smoothstep( 0.40, 0.05, rawNL ) * sssW;
+  vec3 sssEdge = uSkinSssTint * ( terminatorGlow * ( 0.09 + 0.13 * thin ) );
+  // Backlit thin-feature translucency (ears, nostrils, lips, eyelids)
+  float backScatter = pow( saturate( dot( geometryViewDir, -directLight.direction ) ), 2.6 )
+                    * saturate( 0.45 - rawNL ) * thin * sssW * 0.55;
+  vec3 diffIrradiance = ( termMix + sssEdge + uSkinSssTint * backScatter ) * directLight.color;
+  reflectedLight.directDiffuse += diffIrradiance * BRDF_Lambert( material.diffuseColor );
+}
+#undef RE_Direct
+#define RE_Direct RE_Direct_AnatomicaSkin
+`;
+
+    shader.fragmentShader = shader.fragmentShader.replace(
+      '#include <lights_physical_pars_fragment>',
+      '#include <lights_physical_pars_fragment>\n' + sssPars
+    );
+
+    const sssBegin = /* glsl */ `
+gAnatomicaSkinAux = vec2( 0.5, 0.25 );
+#ifdef USE_AOMAP
+  if ( uSkinSssAuxInAo > 0.5 ) {
+    gAnatomicaSkinAux = texture2D( aoMap, vAoMapUv ).gb;
+  }
+#endif
+`;
+    shader.fragmentShader = shader.fragmentShader.replace(
+      '#include <lights_fragment_begin>',
+      sssBegin + '\n#include <lights_fragment_begin>'
+    );
+  };
+}
+
+function applyHairAnisotropicSheenShader(mat) {
+  // Lightweight Kajiya-Kay-inspired dual-shifted hair sheen highlight for strand cards (WebGL2-safe)
+  mat.customProgramCacheKey = () => 'anatomica_hair_aniso_v1';
+  mat.onBeforeCompile = (shader) => {
+    const hairPars = /* glsl */ `
+float anatomicaStrandSpec( vec3 T, vec3 H, float expVal ) {
+  float dotTH = dot( T, H );
+  float sinTH = sqrt( max( 1.0 - dotTH * dotTH, 0.0 ) );
+  return pow( sinTH, expVal );
+}
+`;
+    shader.fragmentShader = shader.fragmentShader.replace(
+      '#include <lights_physical_pars_fragment>',
+      '#include <lights_physical_pars_fragment>\n' + hairPars
+    );
+    const hairHook = /* glsl */ `
+#if NUM_DIR_LIGHTS > 0
+  {
+    vec3 hairN = normalize( normal );
+    vec3 hairV = normalize( vViewPosition );
+    vec3 hairT = normalize( cross( hairN, vec3( 1.0, 0.0, 0.0 ) ) + vec3( 0.0, 0.001, 0.0 ) );
+    vec3 hairL = normalize( directionalLights[ 0 ].direction );
+    vec3 hairH = normalize( hairL + hairV );
+    vec3 t1 = normalize( hairT + hairN * 0.14 );
+    vec3 t2 = normalize( hairT - hairN * 0.18 );
+    float wrapNL = saturate( dot( hairN, hairL ) * 0.65 + 0.35 );
+    float spec1 = anatomicaStrandSpec( t1, hairH, 52.0 ) * 0.16;
+    float spec2 = anatomicaStrandSpec( t2, hairH, 22.0 ) * 0.09;
+    vec3 tint = mix( vec3( 1.0 ), diffuseColor.rgb * 2.2 + vec3( 0.12 ), 0.65 );
+    totalSpecular += ( spec1 * vec3( 1.0 ) + spec2 * tint ) * directionalLights[ 0 ].color * wrapNL;
+  }
+#endif
+`;
+    shader.fragmentShader = shader.fragmentShader.replace(
+      '#include <opaque_fragment>',
+      hairHook + '\n#include <opaque_fragment>'
+    );
+  };
+}
+
 function createMaterialForTag(tag, obj) {
   const origMat = obj.material || {};
   const hasVertexColor = Boolean(obj.geometry?.attributes?.color);
   const baseColor = origMat.color ? origMat.color.clone() : new THREE.Color(0xffffff);
   const isBacklitThinTear = obj.name === 'lacrimal_meniscus' || obj.parent?.name === 'lacrimal_meniscus';
+  const skinParams =
+    obj?.userData?.anatomica_skin_params ||
+    obj?.parent?.userData?.anatomica_skin_params ||
+    origMat?.userData?.anatomica_skin_params ||
+    null;
 
   switch (tag) {
     case 'skin': {
+      if (skinParams) {
+        const nScale = typeof skinParams.normal_scale === 'number' ? skinParams.normal_scale : 0.24;
+        const aoInt = typeof skinParams.ao_intensity === 'number' ? skinParams.ao_intensity : 0.28;
+        const ccVal = typeof skinParams.clearcoat === 'number' ? skinParams.clearcoat : 0.14;
+        const mat = new THREE.MeshPhysicalMaterial({
+          color: baseColor,
+          map: origMat.map || null,
+          normalMap: origMat.normalMap || null,
+          normalScale: new THREE.Vector2(nScale, nScale),
+          roughnessMap: origMat.roughnessMap || null,
+          aoMap: origMat.aoMap || null,
+          aoMapIntensity: origMat.aoMap ? Math.min(aoInt, 0.14) : 0.0,
+          roughness: origMat.roughnessMap ? 1.0 : 0.70,
+          metalness: 0.0,
+          clearcoat: ccVal,
+          clearcoatRoughness: 0.58,
+          clearcoatRoughnessMap: origMat.roughnessMap || null,
+          sheen: 0.12,
+          sheenRoughness: 0.86,
+          sheenColor: new THREE.Color(0xf4f0ee),
+          ior: 1.38,
+          specularIntensity: 0.22,
+          envMapIntensity: 0.38,
+          side: origMat.side ?? THREE.FrontSide,
+        });
+        applySkinSSSShader(mat, skinParams);
+        obj.castShadow = true;
+        obj.receiveShadow = true;
+        return mat;
+      }
+
+      // Backward-compatible v2 FLAME skin material
       const mat = new THREE.MeshPhysicalMaterial({
         color: baseColor,
         map: origMat.map || null,
@@ -156,7 +340,177 @@ function createMaterialForTag(tag, obj) {
       return mat;
     }
 
-    case 'lacrimal_meniscus':
+    case 'eye_sclera': {
+      const mat = new THREE.MeshPhysicalMaterial({
+        color: 0xffffff,
+        map: origMat.map || null,
+        transparent: true,
+        opacity: origMat.opacity ?? 1.0,
+        roughness: 0.08,
+        metalness: 0.0,
+        ior: 1.376,
+        clearcoat: 0.9,
+        clearcoatRoughness: 0.04,
+        specularIntensity: 0.85,
+        envMapIntensity: 0.42,
+        depthWrite: true,
+        side: THREE.FrontSide,
+      });
+      obj.castShadow = false;
+      obj.receiveShadow = false;
+      obj.renderOrder = 1;
+      return mat;
+    }
+
+    case 'eye_iris': {
+      const mat = new THREE.MeshPhysicalMaterial({
+        color: 0xffffff,
+        map: origMat.map || null,
+        roughness: 0.44,
+        metalness: 0.0,
+        clearcoat: 0.0,
+        specularIntensity: 0.18,
+        envMapIntensity: 0.22,
+        side: THREE.FrontSide,
+      });
+      obj.castShadow = false;
+      obj.receiveShadow = false;
+      obj.renderOrder = 0;
+      return mat;
+    }
+
+    case 'eye_cornea_additive': {
+      const glassyBoost = Number(
+        obj?.userData?.anatomica_glassy_boost ||
+        obj?.parent?.userData?.anatomica_glassy_boost ||
+        origMat?.userData?.anatomica_glassy_boost ||
+        0
+      );
+      const gb = Math.max(0, Math.min(1, glassyBoost));
+      const mat = new THREE.MeshPhysicalMaterial({
+        color: 0x000000,
+        transparent: true,
+        opacity: 0.72 + 0.24 * gb,
+        blending: THREE.AdditiveBlending,
+        roughness: 0.06 - 0.03 * gb,
+        metalness: 0.0,
+        ior: 1.376,
+        clearcoat: 1.0,
+        clearcoatRoughness: 0.05 - 0.03 * gb,
+        specularIntensity: 1.0,
+        envMapIntensity: 0.22 + 0.28 * gb,
+        depthWrite: false,
+        side: THREE.FrontSide,
+      });
+      obj.castShadow = false;
+      obj.receiveShadow = false;
+      obj.renderOrder = 4;
+      return mat;
+    }
+
+    case 'wet_film': {
+      const mat = new THREE.MeshPhysicalMaterial({
+        color: 0x000000,
+        transparent: true,
+        opacity: 0.92,
+        blending: THREE.AdditiveBlending,
+        roughness: 0.015,
+        metalness: 0.0,
+        ior: 1.333,
+        clearcoat: 1.0,
+        clearcoatRoughness: 0.01,
+        specularIntensity: 1.0,
+        envMapIntensity: 1.95,
+        depthWrite: false,
+        side: THREE.FrontSide,
+      });
+      obj.castShadow = false;
+      obj.receiveShadow = false;
+      obj.renderOrder = 4;
+      return mat;
+    }
+
+    case 'wet_blood': {
+      const mat = new THREE.MeshPhysicalMaterial({
+        color: baseColor,
+        roughness: 0.14,
+        metalness: 0.0,
+        ior: 1.36,
+        clearcoat: 0.92,
+        clearcoatRoughness: 0.08,
+        specularIntensity: 0.85,
+        envMapIntensity: 0.45,
+        side: THREE.FrontSide,
+      });
+      obj.castShadow = false;
+      obj.receiveShadow = true;
+      return mat;
+    }
+
+    case 'eye_blend': {
+      const mat = new THREE.MeshPhysicalMaterial({
+        color: 0xffffff,
+        map: origMat.map || null,
+        transparent: true,
+        opacity: origMat.opacity ?? 1.0,
+        depthWrite: false,
+        roughness: 0.20,
+        metalness: 0.0,
+        clearcoat: 0.70,
+        clearcoatRoughness: 0.12,
+        envMapIntensity: 0.35,
+        side: THREE.DoubleSide,
+      });
+      obj.castShadow = false;
+      obj.receiveShadow = false;
+      obj.renderOrder = 2;
+      return mat;
+    }
+
+    case 'lacrimal_meniscus': {
+      if (origMat.map) {
+        const mat = new THREE.MeshPhysicalMaterial({
+          color: 0xffffff,
+          map: origMat.map,
+          transparent: true,
+          opacity: origMat.opacity ?? 1.0,
+          roughness: 0.015,
+          metalness: 0.0,
+          ior: 1.333,
+          clearcoat: 1.0,
+          clearcoatRoughness: 0.01,
+          specularIntensity: 1.0,
+          envMapIntensity: 1.35,
+          depthWrite: false,
+          side: origMat.side ?? THREE.FrontSide,
+        });
+        obj.castShadow = false;
+        obj.receiveShadow = false;
+        obj.renderOrder = 3;
+        return mat;
+      }
+      const mat = new THREE.MeshPhysicalMaterial({
+        color: isBacklitThinTear ? 0xf6faff : 0xf4f9ff,
+        roughness: 0.04,
+        metalness: 0.0,
+        ior: 1.333,
+        transmission: isBacklitThinTear ? 0.0 : 0.86,
+        thickness: isBacklitThinTear ? 0.0 : 0.06,
+        transparent: isBacklitThinTear,
+        opacity: isBacklitThinTear ? 0.34 : 1.0,
+        clearcoat: 1.0,
+        clearcoatRoughness: 0.02,
+        specularIntensity: 1.0,
+        envMapIntensity: 1.45,
+        depthWrite: !isBacklitThinTear,
+        side: origMat.side ?? THREE.FrontSide,
+      });
+      obj.castShadow = false;
+      obj.receiveShadow = false;
+      obj.renderOrder = 4;
+      return mat;
+    }
+
     case 'tear': {
       const mat = new THREE.MeshPhysicalMaterial({
         color: isBacklitThinTear ? 0xf6faff : 0xf4f9ff,
@@ -181,25 +535,48 @@ function createMaterialForTag(tag, obj) {
     }
 
     case 'hair': {
+      const isSoftBlend = Boolean(origMat.transparent);
       const mat = new THREE.MeshPhysicalMaterial({
         color: baseColor,
         map: origMat.map || null,
-        alphaTest: origMat.alphaTest > 0 ? origMat.alphaTest : 0.32,
-        transparent: false,
-        roughness: 0.64,
+        normalMap: origMat.normalMap || null,
+        normalScale: new THREE.Vector2(0.55, 0.55),
+        roughnessMap: origMat.roughnessMap || null,
+        alphaTest: isSoftBlend ? 0.02 : (origMat.alphaTest > 0 ? origMat.alphaTest : 0.30),
+        transparent: isSoftBlend,
+        depthWrite: !isSoftBlend,
+        roughness: origMat.roughnessMap ? 1.0 : 0.58,
         metalness: 0.0,
-        sheen: 0.08,
-        sheenRoughness: 0.65,
-        sheenColor: new THREE.Color(0x52453b),
-        envMapIntensity: 0.42,
+        sheen: 0.14,
+        sheenRoughness: 0.62,
+        sheenColor: new THREE.Color(0x6b5c50),
+        envMapIntensity: 0.38,
         side: THREE.DoubleSide,
       });
+      applyHairAnisotropicSheenShader(mat);
       obj.castShadow = false;
       obj.receiveShadow = true;
+      if (isSoftBlend) obj.renderOrder = 2;
       return mat;
     }
 
     case 'eyebrows': {
+      if (!origMat.map) {
+        // Phase 4 ICT 3D individual hair-strand eyebrow geometry
+        const mat = new THREE.MeshPhysicalMaterial({
+          color: baseColor,
+          roughness: 0.68,
+          metalness: 0.0,
+          sheen: 0.18,
+          sheenRoughness: 0.72,
+          sheenColor: baseColor.clone().lerp(new THREE.Color(0xffffff), 0.22),
+          envMapIntensity: 0.32,
+          side: THREE.DoubleSide,
+        });
+        obj.castShadow = false;
+        obj.receiveShadow = true;
+        return mat;
+      }
       const mat = new THREE.MeshPhysicalMaterial({
         color: baseColor,
         map: origMat.map || null,
@@ -220,6 +597,25 @@ function createMaterialForTag(tag, obj) {
     }
 
     case 'eyelashes': {
+      if (origMat.transparent) {
+        // Phase 4 ICT feathered alpha-blend multi-layered eyelashes
+        const mat = new THREE.MeshPhysicalMaterial({
+          color: baseColor,
+          map: origMat.map || null,
+          transparent: true,
+          alphaTest: 0.02,
+          depthWrite: false,
+          roughness: 0.56,
+          metalness: 0.0,
+          sheen: 0.08,
+          envMapIntensity: 0.25,
+          side: THREE.DoubleSide,
+        });
+        obj.castShadow = false;
+        obj.receiveShadow = false;
+        obj.renderOrder = 3;
+        return mat;
+      }
       const mat = new THREE.MeshPhysicalMaterial({
         color: baseColor,
         map: origMat.map || null,
@@ -236,6 +632,24 @@ function createMaterialForTag(tag, obj) {
     }
 
     case 'eye_occlusion': {
+      if (origMat.map) {
+        // Phase 4 ICT gradient upper-eyelid shadow & corner AO
+        const mat = new THREE.MeshPhysicalMaterial({
+          color: 0xffffff,
+          map: origMat.map,
+          transparent: true,
+          opacity: origMat.opacity ?? 1.0,
+          depthWrite: false,
+          roughness: 0.95,
+          metalness: 0.0,
+          envMapIntensity: 0.0,
+          side: THREE.DoubleSide,
+        });
+        obj.castShadow = false;
+        obj.receiveShadow = false;
+        obj.renderOrder = 2;
+        return mat;
+      }
       const mat = new THREE.MeshPhysicalMaterial({
         color: baseColor,
         transparent: true,
@@ -274,13 +688,14 @@ function createMaterialForTag(tag, obj) {
 
     case 'teeth': {
       const mat = new THREE.MeshPhysicalMaterial({
-        color: baseColor,
-        roughness: 0.22,
+        color: origMat.map ? 0xffffff : baseColor,
+        map: origMat.map || null,
+        roughness: 0.28,
         metalness: 0.0,
-        ior: 1.55,
-        clearcoat: 0.6,
-        clearcoatRoughness: 0.12,
-        envMapIntensity: 0.9,
+        ior: 1.52,
+        clearcoat: 0.36,
+        clearcoatRoughness: 0.18,
+        envMapIntensity: 0.38,
         side: origMat.side ?? THREE.FrontSide,
       });
       obj.castShadow = true;
@@ -290,13 +705,14 @@ function createMaterialForTag(tag, obj) {
 
     case 'mucosa': {
       const mat = new THREE.MeshPhysicalMaterial({
-        color: baseColor,
-        roughness: 0.28,
+        color: origMat.map ? 0xffffff : baseColor,
+        map: origMat.map || null,
+        roughness: 0.34,
         metalness: 0.0,
-        clearcoat: 0.45,
-        clearcoatRoughness: 0.18,
-        envMapIntensity: 0.85,
-        side: origMat.side ?? THREE.FrontSide,
+        clearcoat: 0.42,
+        clearcoatRoughness: 0.22,
+        envMapIntensity: 0.35,
+        side: THREE.DoubleSide,
       });
       obj.castShadow = false;
       obj.receiveShadow = true;
