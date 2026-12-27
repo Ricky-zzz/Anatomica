@@ -26,26 +26,40 @@ def _sha256(path: Path) -> str:
 
 def test_settings_arm2_engine_validation():
     s_default = Settings(_env_file=None)
-    assert s_default.arm2_engine == "v2"
+    assert s_default.arm2_engine == "v3"
+
+    s_v3 = Settings(_env_file=None, ARM2_ENGINE=" V3 ")
+    assert s_v3.arm2_engine == "v3"
 
     s_v2 = Settings(_env_file=None, ARM2_ENGINE=" V2 ")
     assert s_v2.arm2_engine == "v2"
 
-    for unsupported in ("v1", "v3"):
+    for unsupported in ("v1", "v4", "invalid"):
         with pytest.raises(ValidationError):
             Settings(_env_file=None, ARM2_ENGINE=unsupported)
 
 
 def test_create_parametric_renderer_and_pipeline_wiring():
+    r_v3 = create_parametric_renderer("v3")
+    assert isinstance(r_v3, ParametricRenderer)
+    assert r_v3.engine == "v3"
+
     r_v2 = create_parametric_renderer("v2")
     assert isinstance(r_v2, ParametricRenderer)
+    assert r_v2.engine == "v2"
 
     for unsupported in ("v1", "invalid"):
         with pytest.raises(ValueError):
             create_parametric_renderer(unsupported)
 
+    pipe_v3 = GenerationPipeline(offline=True)
+    assert pipe_v3.arm2_engine == "v3"
+    assert isinstance(pipe_v3.parametric_renderer, ParametricRenderer)
+    assert pipe_v3.parametric_renderer.engine == "v3"
+
     pipe_v2 = GenerationPipeline(offline=True, arm2_engine="v2")
     assert isinstance(pipe_v2.parametric_renderer, ParametricRenderer)
+    assert pipe_v2.parametric_renderer.engine == "v2"
 
 
 def test_v2_determinism_and_geometry(tmp_path):
@@ -75,8 +89,8 @@ def test_v2_determinism_and_geometry(tmp_path):
     out_v2_a = tmp_path / "v2_a" / "case.png"
     out_v2_b = tmp_path / "v2_b" / "case.png"
 
-    res_v2_a = ParametricRenderer().render(schema, out_v2_a)
-    res_v2_b = ParametricRenderer().render(schema, out_v2_b)
+    res_v2_a = ParametricRenderer(engine="v2").render(schema, out_v2_a)
+    res_v2_b = ParametricRenderer(engine="v2").render(schema, out_v2_b)
 
     for res in (res_v2_a, res_v2_b):
         assert res.error is None

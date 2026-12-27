@@ -96,9 +96,7 @@ def infer_eye_color(schema: TraitSchema) -> str:
     eth = infer_ethnicity_from_schema(schema)
     if eth == "caucasian":
         return "hazel"
-    if eth in ("southeast_east_asian", "african"):
-        return "dark_brown"
-    return "warm_brown"
+    return "dark_brown"
 
 
 def infer_hair_appearance(
@@ -134,7 +132,8 @@ def infer_hair_appearance(
         elif eth == "african" and not is_geriatric:
             hair_style = "curly"
         elif is_female:
-            hair_style = "ponytail" if (is_geriatric or is_child) else "long"
+            is_teen = schema.age == AgeGroup.ADOLESCENT or (12.0 <= eff_age < 20.0)
+            hair_style = "long" if is_teen else "ponytail"
         else:
             hair_style = "receding" if is_geriatric else "short"
 

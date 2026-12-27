@@ -169,7 +169,7 @@ def test_v2_glb_roundtrip_uv_and_subdiv_counts(tmp_path):
         signs=[ClinicalSign(sign="ptosis", severity=Severity.MODERATE, region="eyelid", laterality=Laterality.RIGHT)],
     )
     out_png = tmp_path / "v2_roundtrip.png"
-    res = ParametricRenderer().render(schema, out_png)
+    res = ParametricRenderer(engine="v2").render(schema, out_png)
     assert res.error is None
     assert res.metadata["subdiv_applied"] is True
     assert res.metadata["has_uv"] is True

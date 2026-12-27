@@ -101,18 +101,24 @@ function applySkinSSSShader(mat, skinParams) {
     uSkinSssStrength: { value: sssStrength },
     uSkinSssTint: { value: new THREE.Color(sssTintArr[0], sssTintArr[1], sssTintArr[2]) },
     uSkinSssAuxInAo: { value: sssAuxInAo },
+    uBrowRaiseL: { value: 0.0 },
+    uBrowRaiseR: { value: 0.0 },
   };
   mat.userData._sssUniforms = uniforms;
-  mat.customProgramCacheKey = () => 'anatomica_skin_sss_v1';
+  mat.customProgramCacheKey = () => 'anatomica_skin_sss_v2';
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uSkinSssStrength = uniforms.uSkinSssStrength;
     shader.uniforms.uSkinSssTint = uniforms.uSkinSssTint;
     shader.uniforms.uSkinSssAuxInAo = uniforms.uSkinSssAuxInAo;
+    shader.uniforms.uBrowRaiseL = uniforms.uBrowRaiseL;
+    shader.uniforms.uBrowRaiseR = uniforms.uBrowRaiseR;
 
     const sssPars = /* glsl */ `
 uniform float uSkinSssStrength;
 uniform vec3 uSkinSssTint;
 uniform float uSkinSssAuxInAo;
+uniform float uBrowRaiseL;
+uniform float uBrowRaiseR;
 vec2 gAnatomicaSkinAux;
 
 void RE_Direct_AnatomicaSkin(
@@ -177,6 +183,25 @@ gAnatomicaSkinAux = vec2( 0.5, 0.25 );
 #ifdef USE_AOMAP
   if ( uSkinSssAuxInAo > 0.5 ) {
     gAnatomicaSkinAux = texture2D( aoMap, vAoMapUv ).gb;
+  }
+#endif
+#ifdef USE_MAP
+  // Dynamic forehead expression wrinkle shading strictly on M_Face forehead band (glTF V in [0.05..0.21])
+  if ( ( uBrowRaiseL + uBrowRaiseR ) > 0.01 ) {
+    float fhU = vMapUv.x;
+    float fhV = vMapUv.y;
+    float fhBand = smoothstep( 0.05, 0.095, fhV ) * smoothstep( 0.215, 0.175, fhV )
+                 * smoothstep( 0.24, 0.35, fhU ) * smoothstep( 0.76, 0.65, fhU );
+    if ( fhBand > 0.001 ) {
+      // M_Face UV: u > 0.5 is patient left, u < 0.5 is patient right
+      float sideBlend = smoothstep( 0.44, 0.56, fhU );
+      float browW = mix( uBrowRaiseR, uBrowRaiseL, sideBlend ) * fhBand;
+      float arch = 0.018 * pow( ( fhU - 0.5 ) * 2.4, 2.0 );
+      float wave = sin( ( fhV + arch ) * 175.0 );
+      float crease = smoothstep( 0.20, 0.95, wave ) * browW;
+      diffuseColor.rgb *= ( 1.0 - 0.055 * crease );
+      normal = normalize( normal + vec3( 0.0, cos( ( fhV + arch ) * 175.0 ) * 0.10 * browW, 0.0 ) );
+    }
   }
 #endif
 `;
@@ -251,11 +276,11 @@ function createMaterialForTag(tag, obj) {
           normalScale: new THREE.Vector2(nScale, nScale),
           roughnessMap: origMat.roughnessMap || null,
           aoMap: origMat.aoMap || null,
-          aoMapIntensity: origMat.aoMap ? Math.min(aoInt, 0.14) : 0.0,
+          aoMapIntensity: origMat.aoMap ? Math.min(aoInt, 0.28) : 0.0,
           roughness: origMat.roughnessMap ? 1.0 : 0.70,
           metalness: 0.0,
           clearcoat: ccVal,
-          clearcoatRoughness: 0.58,
+          clearcoatRoughness: 0.50,
           clearcoatRoughnessMap: origMat.roughnessMap || null,
           sheen: 0.12,
           sheenRoughness: 0.86,
@@ -759,6 +784,7 @@ export function upgradeGltfMaterials(root) {
     materials: {},
     morphTargets: new Set(),
     morphBindings: [],
+    skinUniforms: [],
   };
 
   root.traverse((obj) => {
@@ -785,7 +811,11 @@ export function upgradeGltfMaterials(root) {
     const oldMat = obj.material;
     const nextMat = createMaterialForTag(tag, obj);
     if (nextMat) {
-      nextMat.userData = { ...(oldMat?.userData || {}), anatomica_material: tag || 'legacy_vertex' };
+      nextMat.userData = { ...(oldMat?.userData || {}), ...nextMat.userData, anatomica_material: tag || 'legacy_vertex' };
+      const isFaceNode = obj.name === 'M_Face' || obj.parent?.name === 'M_Face';
+      if (isFaceNode && nextMat.userData._sssUniforms) {
+        summary.skinUniforms.push(nextMat.userData._sssUniforms);
+      }
       obj.material = nextMat;
       if (oldMat && oldMat !== nextMat && typeof oldMat.dispose === 'function') {
         oldMat.dispose();
@@ -941,6 +971,7 @@ export function createAnatomicaViewer(container, options = {}) {
   let currentRoot = null;
   let currentRig = buildRigDefaults(null);
   let morphBindings = [];
+  let skinUniforms = [];
   const currentMorphWeights = Object.create(null);
   let examAction = 'neutral';
   let penlightEnabled = false;
@@ -1000,6 +1031,12 @@ export function createAnatomicaViewer(container, options = {}) {
         }
       }
     }
+    const bL = Math.max(0.0, Math.min(1.0, Number(weightsObj?.brow_left) || 0.0));
+    const bR = Math.max(0.0, Math.min(1.0, Number(weightsObj?.brow_right) || 0.0));
+    for (const u of skinUniforms) {
+      if (u.uBrowRaiseL) u.uBrowRaiseL.value = bL;
+      if (u.uBrowRaiseR) u.uBrowRaiseR.value = bR;
+    }
   };
 
   const computeTargetWeights = (tSec, allowIdleBlink) => {
@@ -1017,6 +1054,8 @@ export function createAnatomicaViewer(container, options = {}) {
       gaze_down: 0,
       severity_mild: 0,
       severity_severe: 0,
+      pupil_dilate_left: 0,
+      pupil_dilate_right: 0,
     };
 
     if (severity01 < 0.5) {
@@ -1113,6 +1152,7 @@ export function createAnatomicaViewer(container, options = {}) {
       currentRoot = null;
     }
     morphBindings = [];
+    skinUniforms = [];
     currentRig = buildRigDefaults(null);
   };
 
@@ -1125,6 +1165,7 @@ export function createAnatomicaViewer(container, options = {}) {
           const summary = upgradeGltfMaterials(gltf.scene);
           currentRig = buildRigDefaults(gltf.asset?.extras);
           morphBindings = summary.morphBindings || [];
+          skinUniforms = summary.skinUniforms || [];
           hasShirt = summary.hasShirt;
           currentRoot = gltf.scene;
           scene.add(currentRoot);

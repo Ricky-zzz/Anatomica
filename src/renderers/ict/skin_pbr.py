@@ -46,7 +46,7 @@ from src.schema.trait_schema import TraitSchema
 
 ICT_SKIN_ASSETS_DIR = BASE_DIR / "assets" / "ict" / "skin"
 ICT_SKIN_CACHE_ROOT = settings.results_dir / "cache" / "ict_textures"
-ICT_COMPOSITOR_VERSION = "v3.1"
+ICT_COMPOSITOR_VERSION = "v3.2"
 
 ICT_FACE_MASK_KEYS: Tuple[str, ...] = (
     "skin_valid",
@@ -716,8 +716,8 @@ def compose_ict_skin_pbr(
         [0.29, 0.16, 0.17], dtype=np.float32
     )
     is_youth = eff_age < 13.0 or schema.age.value in ("infant", "child")
-    base_lip = 0.28 if is_youth else (0.37 if schema.sex.value == "female" else 0.29)
-    lip_strength = float(np.clip(base_lip - 0.07 * min(eff_ger, 1.0), 0.22, 0.40))
+    base_lip = 0.30 if is_youth else (0.44 if schema.sex.value == "female" else 0.33)
+    lip_strength = float(np.clip(base_lip - 0.07 * min(eff_ger, 1.0), 0.24, 0.46))
     lip_col = (1.0 - lip_strength) * target_rgb01 + lip_strength * natural_lip
     if pallor > 0.0:
         pa = min(0.78 * pallor, 0.86)
@@ -750,12 +750,12 @@ def compose_ict_skin_pbr(
         w_wrinkle_gain = 0.0
     elif eff_age < 38.0:
         t = (eff_age - 18.5) / 19.5
-        w_fine = 0.40
-        w_adult = 0.20 + 0.28 * t
-        w_wrinkle_gain = 0.04 * t
+        w_fine = 0.46
+        w_adult = 0.36 + 0.36 * t
+        w_wrinkle_gain = 0.06 * t
     else:
-        w_fine = 0.32
-        w_adult = float(np.clip(0.55 + 0.16 * eff_ger, 0.55, 0.72))
+        w_fine = 0.36
+        w_adult = float(np.clip(0.72 + 0.16 * eff_ger, 0.72, 0.88))
         w_wrinkle_gain = eff_ger
 
     face_n = _blend_normals_whiteout(flat_f, assets["pore_fine"], weight=w_fine)

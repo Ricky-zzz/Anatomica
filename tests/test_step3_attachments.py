@@ -65,7 +65,7 @@ def test_attachments_load_and_evaluate_fast():
 
 @requires_step3
 def test_ptosis_moves_eyelashes_unilaterally():
-    r = ParametricRenderer()
+    r = ParametricRenderer(engine="v2")
     ff = r._resolve_flame_path()
     s_neutral = TraitSchema(sex=Sex.FEMALE, age=AgeGroup.ADULT, age_years=35.0, skin_tone=MonkSkinTone.MONK_04, signs=[])
     s_ptosis = s_neutral.model_copy(
@@ -92,8 +92,8 @@ def test_step3_replaces_placeholders_and_zero_head_drift(tmp_path):
     out_att = tmp_path / "with_att.png"
     out_no = tmp_path / "no_att.png"
 
-    res_att = ParametricRenderer(enable_attachments=True).render(schema, out_att)
-    res_no = ParametricRenderer(enable_attachments=False).render(schema, out_no)
+    res_att = ParametricRenderer(engine="v2", enable_attachments=True).render(schema, out_att)
+    res_no = ParametricRenderer(engine="v2", enable_attachments=False).render(schema, out_no)
     assert res_att.error is None
     assert res_att.metadata.get("attachments_applied") is True
     parts = set(res_att.metadata.get("attachment_parts") or [])
@@ -125,7 +125,7 @@ def test_step3_replaces_placeholders_and_zero_head_drift(tmp_path):
 
 @requires_step3
 def test_secretions_use_translucent_water_material():
-    r = ParametricRenderer()
+    r = ParametricRenderer(engine="v2")
     ff = r._resolve_flame_path()
     schema = TraitSchema(
         sex=Sex.FEMALE,

@@ -28,6 +28,17 @@ from src.renderers.ict.eyes_oral import (
     make_ict_sclera_texture,
     make_ict_teeth_texture,
 )
+from src.renderers.ict.export import (
+    build_ict_scene,
+    export_ict_glb,
+)
+from src.renderers.ict.expressions import (
+    ICT_MORPH_TARGET_NAMES,
+    build_ict_canonical_morphs_cm,
+    build_ict_clinical_animation_profile,
+    compute_ict_scene_morph_targets,
+    rotate_points_about_pivot,
+)
 from src.renderers.ict.model import (
     DEFAULT_ICT_MODEL_PATH,
     ICT_MATERIAL_ORDER,
@@ -85,6 +96,7 @@ __all__ = [
     "ICT_EYEBROW_VARIANTS",
     "ICT_HAIR_STYLES",
     "ICT_MATERIAL_ORDER",
+    "ICT_MORPH_TARGET_NAMES",
     "ICT_SKIN_ASSETS_DIR",
     "DemographicSculptResult",
     "ICTModel",
@@ -96,7 +108,10 @@ __all__ = [
     "apply_geriatric_sculpt",
     "apply_ict_clinical_deformations",
     "apply_pediatric_sculpt",
+    "build_ict_canonical_morphs_cm",
+    "build_ict_clinical_animation_profile",
     "build_ict_custom_cue_meshes",
+    "build_ict_scene",
     "build_ict_shirt_bust",
     "build_ict_wet_secretion_meshes",
     "build_identity_weights",
@@ -106,8 +121,10 @@ __all__ = [
     "clear_ict_skin_asset_cache",
     "compose_ict_skin_pbr",
     "compute_ict_cn7_rig_gains",
+    "compute_ict_scene_morph_targets",
     "evaluate_demographic_shape",
     "export_ict_character_preview_glb",
+    "export_ict_glb",
     "export_ict_skin_preview_glb",
     "export_phase1_preview_glb",
     "extract_cornea_cap_submesh",
@@ -135,5 +152,6 @@ __all__ = [
     "pediatric_strength_for_age",
     "resolve_ict_age_years",
     "resolve_ict_cue_anchors",
+    "rotate_points_about_pivot",
     "skin_normal_scale_for_age",
 ]

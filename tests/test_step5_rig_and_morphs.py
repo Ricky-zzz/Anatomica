@@ -137,8 +137,8 @@ def test_glb_morph_targets_roundtrip_and_zero_rest_drift(tmp_path):
     )
     out_m = tmp_path / "with_morphs.png"
     out_nm = tmp_path / "no_morphs.png"
-    res_m = ParametricRenderer(enable_morphs=True, offscreen_backend="pyrender", render_size=512).render(schema, out_m)
-    res_nm = ParametricRenderer(enable_morphs=False, offscreen_backend="pyrender", render_size=512).render(schema, out_nm)
+    res_m = ParametricRenderer(engine="v2", enable_morphs=True, offscreen_backend="pyrender", render_size=512).render(schema, out_m)
+    res_nm = ParametricRenderer(engine="v2", enable_morphs=False, offscreen_backend="pyrender", render_size=512).render(schema, out_nm)
     assert res_m.error is None
     assert res_m.metadata.get("morphs_applied") is True
     assert res_m.metadata.get("morph_target_names") == list(MORPH_TARGET_NAMES)
@@ -183,7 +183,7 @@ def test_right_droop_smile_is_unilateral_in_playwright_render_and_ui_has_exam_co
         signs=[ClinicalSign(sign="facial_droop", severity=Severity.SEVERE, region="face", laterality=Laterality.RIGHT)],
     )
     out_neutral = tmp_path / "droop_neutral.png"
-    res = ParametricRenderer(offscreen_backend="web", render_size=512).render(schema, out_neutral)
+    res = ParametricRenderer(engine="v2", offscreen_backend="web", render_size=512).render(schema, out_neutral)
     assert res.error is None
     glb_path = Path(res.metadata["glb_path"])
 

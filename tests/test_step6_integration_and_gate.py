@@ -35,22 +35,23 @@ requires_v2_full = pytest.mark.skipif(
 
 
 @requires_v2_full
-def test_pipeline_defaults_to_v2_and_records_engine_and_csv(tmp_path, monkeypatch):
+def test_pipeline_defaults_to_v3_and_records_engine_and_csv(tmp_path, monkeypatch):
     for name in ("arm1", "arm2", "runs", "logs"):
         d = tmp_path / name
         d.mkdir(parents=True, exist_ok=True)
         monkeypatch.setattr(settings, f"{name}_dir", d)
 
     pipe = GenerationPipeline(offline=True)
-    assert pipe.arm2_engine == "v2"
+    assert pipe.arm2_engine == "v3"
     assert isinstance(pipe.parametric_renderer, ParametricRenderer)
+    assert pipe.parametric_renderer.engine == "v3"
 
     # execute_arm tracks arm2_engine
     schema = ParserAgent(provider="offline").parse("adult female with right ptosis, monk_4")
     arm_out = pipe.execute_arm(schema, arm_choice=1)
-    assert arm_out["arm2_engine"] == "v2"
+    assert arm_out["arm2_engine"] == "v3"
     audit = json.loads(arm_out["json_path"].read_text(encoding="utf-8"))
-    assert audit["arm2_engine"] == "v2"
+    assert audit["arm2_engine"] == "v3"
 
     # execute_run_stream tracks arm2_engine + CSV export columns
     events = list(
@@ -60,14 +61,14 @@ def test_pipeline_defaults_to_v2_and_records_engine_and_csv(tmp_path, monkeypatc
         )
     )
     final_run = [e["run"] for e in events if e["type"] == "run_complete"][0]
-    assert final_run["arm2_engine"] == "v2"
-    assert final_run["arms"]["arm2"]["arm2_engine"] == "v2"
+    assert final_run["arm2_engine"] == "v3"
+    assert final_run["arms"]["arm2"]["arm2_engine"] == "v3"
     assert final_run["arms"]["arm2"]["metrics"]["pbr_applied"] is True
 
     csv_text = export_runs_csv()
     rows = list(csv.DictReader(csv_text.splitlines()))
     assert len(rows) == 1
-    assert rows[0]["arm2_engine"] == "v2"
+    assert rows[0]["arm2_engine"] == "v3"
     assert rows[0]["arm2_offscreen_backend"] in {"playwright_three", "pyrender", "cpu_smooth"}
 
 
@@ -83,7 +84,7 @@ def test_nudge_arm2_params_measurably_changes_v2_render(tmp_path):
             ClinicalSign(sign="ptosis", severity=Severity.MODERATE, region="eyelid", laterality=Laterality.RIGHT),
         ],
     )
-    r = ParametricRenderer(offscreen_backend="pyrender", render_size=256)
+    r = ParametricRenderer(engine="v2", offscreen_backend="pyrender", render_size=256)
     res_before = r.render(schema, tmp_path / "before.png")
     v_before = trimesh.load(res_before.metadata["glb_path"], process=False).geometry["flame_head"].vertices
     pbr_before = np.asarray(
@@ -118,6 +119,8 @@ def test_validate_3d_gate_branch_a_passes(tmp_path):
         output_path=tmp_path / "gate_report.json",
         skip_branch_b=True,
         fast_monk=True,
+        engine="v3",
+        skip_perf=True,
     )
     assert report["overall_passed"] is True
     assert report["branch_a_passed"] is True

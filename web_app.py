@@ -139,7 +139,10 @@ def render_page():
 
 @app.get("/api/config")
 def get_config():
+    from src.renderers.ict.model import ict_model_available
+
     flame_exists = settings.flame_model_path.exists() or (settings.flame_model_path.parent / "flame2023_Open.pkl").exists()
+    ict_exists = ict_model_available(settings.ict_model_path)
     llm_prov = (settings.llm_provider or "opencode").strip().lower()
     default_model = settings.gemini_model if llm_prov == "gemini" else settings.opencode_model
     return {
@@ -162,6 +165,7 @@ def get_config():
         ),
         "gemini_configured": is_configured_secret(settings.gemini_api_key),
         "arm2_engine": settings.arm2_engine,
+        "ict_native": ict_exists,
         "flame_native": flame_exists,
         "models": get_available_llm_models(),
         "image_models": DEFAULT_IMAGE_MODELS,

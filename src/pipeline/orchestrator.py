@@ -185,7 +185,7 @@ class GenerationPipeline:
         self.expander = ExpanderAgent(api_key=api_key, provider=llm_provider)
         self.verifier = VerifierAgent(api_key=api_key, provider=vlm_provider)
         self.diffusion_renderer = DiffusionRenderer(provider=image_provider)
-        self.arm2_engine = (arm2_engine or settings.arm2_engine or "v2").strip().lower()
+        self.arm2_engine = (arm2_engine or settings.arm2_engine or "v3").strip().lower()
         self.parametric_renderer = create_parametric_renderer(engine=self.arm2_engine)
 
     def parse_input(self, text: str) -> TraitSchema:
@@ -737,11 +737,17 @@ class GenerationPipeline:
                 )
                 glb_path_str = render_res.metadata.get("glb_path")
                 glb_path = Path(glb_path_str) if glb_path_str else None
+                if render_res.metadata.get("is_ict_native"):
+                    engine_label = "ICT-FaceKit v3"
+                elif render_res.metadata.get("is_flame_native"):
+                    engine_label = "FLAME 2023"
+                else:
+                    engine_label = "Anatomical 3D GLB + PNG"
                 render_step = {
                     "id": "render",
                     "label": "3D Mesh & Render",
                     "status": "done",
-                    "detail": f"{'FLAME 2023' if render_res.metadata.get('is_flame_native') else 'Anatomical 3D GLB + PNG'}",
+                    "detail": engine_label,
                     "duration_ms": round(render_res.generation_time_ms, 1),
                     "tokens": 0,
                 }

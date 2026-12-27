@@ -1,4 +1,4 @@
-"""Arm 2 v2 Parametric 3D Head Renderer facade delegating to src/renderers/flame/."""
+"""Arm 2 Parametric 3D Head Renderer facade delegating to ICT-FaceKit (v3, default) or FLAME (v2)."""
 
 from __future__ import annotations
 
@@ -55,13 +55,20 @@ from src.renderers.flame import (
     skin_assets_available,
     split_mesh_on_uv_seams,
 )
+from src.renderers.ict import (
+    DEFAULT_ICT_MODEL_PATH,
+    ICT_MORPH_TARGET_NAMES,
+    build_ict_scene,
+    export_ict_glb,
+    ict_model_available,
+)
 from src.schema.trait_schema import TraitSchema
 
 logger = logging.getLogger(__name__)
 
 
 class ParametricRenderer(BaseRenderer):
-    """Arm 2 (v2): Modular FLAME 2023 Open parametric 3D renderer with Loop subdivision & UVs."""
+    """Arm 2 Parametric 3D renderer: MIT ICT-FaceKit (v3, default) or FLAME 2023 Open (v2)."""
 
     AGE_DEFAULT_YEARS = AGE_DEFAULT_YEARS
 
@@ -74,14 +81,33 @@ class ParametricRenderer(BaseRenderer):
         texture_size: Optional[int] = None,
         offscreen_backend: Optional[str] = None,
         render_size: Optional[int] = None,
+        engine: Optional[str] = None,
+        sss_enabled: bool = True,
     ):
-        self.model_path = Path(model_path) if model_path else settings.flame_model_path
+        resolved_engine = (engine or settings.arm2_engine or "v3").strip().lower()
+        if resolved_engine not in {"v2", "v3"}:
+            raise ValueError(
+                f"Unsupported ParametricRenderer engine '{resolved_engine}'. Expected 'v3' or 'v2'."
+            )
+        self.engine = resolved_engine
+        if self.engine == "v3":
+            self.model_path = Path(model_path) if model_path else settings.ict_model_path
+        else:
+            self.model_path = Path(model_path) if model_path else settings.flame_model_path
         self.enable_pbr = bool(enable_pbr)
         self.enable_attachments = bool(enable_attachments)
         self.enable_morphs = bool(enable_morphs)
+        self.sss_enabled = bool(sss_enabled)
         self.texture_size = texture_size
         self.offscreen_backend = offscreen_backend
         self.render_size = render_size
+
+    def _resolve_ict_path(self) -> Optional[Path]:
+        if ict_model_available(self.model_path):
+            return self.model_path
+        if ict_model_available(DEFAULT_ICT_MODEL_PATH):
+            return DEFAULT_ICT_MODEL_PATH
+        return None
 
     def _resolve_flame_path(self) -> Optional[Path]:
         return resolve_flame_path(self.model_path)
@@ -141,36 +167,71 @@ class ParametricRenderer(BaseRenderer):
         glb_path = output_path.with_suffix(".glb")
 
         params = self.map_schema_to_parameters(schema)
-        flame_file = self._resolve_flame_path()
 
         try:
             extra_meta: Dict[str, Any] = {}
-            if flame_file is not None:
-                scene, extra_meta = self._build_flame_scene(flame_file, schema, params)
-                model_source = f"FLAME 2023 Open ({flame_file.name}, v2 CPU)"
-                is_flame = True
+            is_ict = False
+            is_flame = False
+            active_model_path: Optional[Path] = None
+
+            if self.engine == "v3":
+                ict_file = self._resolve_ict_path()
+                if ict_file is not None:
+                    face_res = int(self.texture_size) if self.texture_size is not None else 2048
+                    bh_res = min(1024, face_res)
+                    scene, extra_meta = build_ict_scene(
+                        schema=schema,
+                        params=params,
+                        model_path=ict_file,
+                        enable_pbr=self.enable_pbr,
+                        enable_attachments=self.enable_attachments,
+                        enable_morphs=self.enable_morphs,
+                        sss_enabled=self.sss_enabled,
+                        face_resolution=face_res,
+                        backhead_resolution=bh_res,
+                    )
+                    model_source = f"USC-ICT ICT-FaceKit ({ict_file.name}, v3 CPU)"
+                    is_ict = True
+                    active_model_path = ict_file
+                    export_ict_glb(scene, glb_path, extra_meta)
+                else:
+                    scene = build_fallback_parametric_head_scene(schema, params)
+                    model_source = "Parametric 3D Anatomical Head (Fallback, CPU)"
+                    export_glb_with_extras(
+                        scene,
+                        glb_path,
+                        asset_extras={"pipeline": "anatomica_v3_fallback"},
+                    )
             else:
-                scene = build_fallback_parametric_head_scene(schema, params)
-                model_source = "Parametric 3D Anatomical Head (FLAME-compatible, CPU)"
-                is_flame = False
+                flame_file = self._resolve_flame_path()
+                if flame_file is not None:
+                    scene, extra_meta = self._build_flame_scene(flame_file, schema, params)
+                    model_source = f"FLAME 2023 Open ({flame_file.name}, v2 CPU)"
+                    is_flame = True
+                    active_model_path = flame_file
+                else:
+                    scene = build_fallback_parametric_head_scene(schema, params)
+                    model_source = "Parametric 3D Anatomical Head (FLAME-compatible, CPU)"
+                    is_flame = False
 
-            morph_targets_by_node = extra_meta.pop("_morph_targets", None)
-            rig_profile = extra_meta.get("clinical_rig")
-            asset_extras: Dict[str, Any] = {
-                "pipeline": "anatomica_v2",
-                "pbr_applied": bool(extra_meta.get("pbr_applied")),
-                "attachments_applied": bool(extra_meta.get("attachments_applied")),
-                "morphs_applied": bool(extra_meta.get("morphs_applied")),
-            }
-            if rig_profile is not None:
-                asset_extras["anatomica_rig"] = rig_profile
+                morph_targets_by_node = extra_meta.pop("_morph_targets", None)
+                rig_profile = extra_meta.get("clinical_rig")
+                asset_extras: Dict[str, Any] = {
+                    "pipeline": "anatomica_v2",
+                    "pbr_applied": bool(extra_meta.get("pbr_applied")),
+                    "attachments_applied": bool(extra_meta.get("attachments_applied")),
+                    "morphs_applied": bool(extra_meta.get("morphs_applied")),
+                }
+                if rig_profile is not None:
+                    asset_extras["anatomica_rig"] = rig_profile
 
-            export_glb_with_extras(
-                scene,
-                glb_path,
-                asset_extras=asset_extras,
-                morph_targets_by_node=morph_targets_by_node,
-            )
+                export_glb_with_extras(
+                    scene,
+                    glb_path,
+                    asset_extras=asset_extras,
+                    morph_targets_by_node=morph_targets_by_node,
+                )
+
             t_off = time.perf_counter()
             offscreen_backend = render_scene_offscreen(
                 scene,
@@ -185,7 +246,9 @@ class ParametricRenderer(BaseRenderer):
                 arm="arm2_parametric",
                 image_path=output_path,
                 metadata={
+                    "arm2_engine": self.engine,
                     "model_source": model_source,
+                    "is_ict_native": is_ict,
                     "is_flame_native": is_flame,
                     "is_schematic": False,
                     "glb_path": str(glb_path),
@@ -193,7 +256,7 @@ class ParametricRenderer(BaseRenderer):
                     "offscreen_backend": offscreen_backend,
                     "offscreen_ms": round(offscreen_ms, 2),
                     "parameters": params,
-                    "model_path": str(flame_file or self.model_path),
+                    "model_path": str(active_model_path or self.model_path),
                     **extra_meta,
                 },
                 generation_time_ms=elapsed_ms,
@@ -206,7 +269,9 @@ class ParametricRenderer(BaseRenderer):
                 arm="arm2_parametric",
                 image_path=output_path,
                 metadata={
+                    "arm2_engine": self.engine,
                     "model_source": "Parametric 3D Schematic Fallback",
+                    "is_ict_native": False,
                     "is_flame_native": False,
                     "is_schematic": True,
                     "glb_path": str(glb_path) if glb_path.exists() else None,

@@ -493,7 +493,7 @@ def build_ict_shirt_bust(
     cap_faces = [[bot_start + j, bot_idx, bot_start + ((j + 1) % n_seg)] for j in range(n_seg)]
     faces_arr = np.vstack([np.asarray(faces_list, dtype=np.int32), np.asarray(cap_faces, dtype=np.int32)])
 
-    cj = _load_cotton_jersey_pbr(res=1024, tint_rgb=fabric_tint_rgb)
+    cj = _load_cotton_jersey_pbr(res=512, tint_rgb=fabric_tint_rgb)
     if cj is not None:
         mat = PBRMaterial(
             name="mat_shirt_bust",

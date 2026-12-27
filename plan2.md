@@ -1,6 +1,6 @@
 # Anatomica — Plan 2: Game-Character 3D Realism & Animation-Ready Architecture (v3)
 
-> **Status:** **In Progress — Phases 1, 2, 3, 4 & 5 Complete and Verified (`93/93` `pytest` tests passing); Phase 6 Next.**
+> **Status:** **Phase 6 Implementation & Automated Gate Complete (`97/97` `pytest` tests passing, v3 Dual 3D Gate passed: `topiq_nr-face` `0.7630` vs v2 `0.7479`, Monk 1–10 rendered mean $\Delta E_{00} = 2.578$, `60.7 FPS`, `837.4 ms` warm capture); Ready for Manual Browser QA & `v3-final` Tagging.**
 > **Predecessor:** [plan.md](plan.md) (**Plan 1 / Arm 2 v2**) is **complete and verified** (`67/67` `pytest` tests passing, Dual 3D Gate passed, Git tags `v1-preoral` and `v2-final` preserved, active runtime locked to v2).
 > **Scope & Timing:** Chansey HIS deploys in January, with faculty trial-and-error evaluation following after. Because there is no immediate deadline crunch, Plan 2 invests in true **game-character 3D realism** first so faculty acceptance is fast and the rig is cleanly prepared for future Nursing Informatics dynamic animations (breathing, coughing, and violent adverse-drug/seizure reactions).
 > **Explicit Deferrals:** Viewer backdrop stays untouched for now. Live 28-case benchmarking (`scripts/run_benchmark.py`), blinded faculty packets (`scripts/build_eval_packets.py`), Chansey HIS integration, and thesis manuscript edits remain held until Plan 2 (v3) passes manual browser inspection.
@@ -216,7 +216,7 @@ Once Phases 1–6 achieve faculty-ready realism, the `ICT-FaceKit` FACS morphs +
 - [x] **Phase 3:** Smooth youth skin (no lumpy pores on teen/child/infant), Monk 1–10 $\Delta E_{00}$ calibrated, real-time Skin SSS running at 60 FPS.
 - [x] **Phase 4:** Realistic shaded eyes (`M_EyeOcclusion` + `M_EyeBlend`), fuller lower brows, natural oral cavity, and smoothed strand-textured hair with soft hairline transition.
 - [x] **Phase 5:** All 11 signs + 5 `custom_cues` verified; natural wet `epiphora`/`rhinorrhea` without floating nose-ring beads.
-- [ ] **Phase 6:** `SMILE`, `OPEN JAW`, `RAISE BROWS`, `FOLLOW PENLIGHT`, and `MILD↔SEVERE` verified clip-free in live browser; all `pytest` tests + Dual 3D Gate pass; `topiq_nr-face` exceeds `v2-final` (`0.7479`).
+- [x] **Phase 6 (Engineering & Automated Gate):** Native 15-target FACS morphs (`SMILE`, `OPEN JAW`, `RAISE BROWS`, `BLINK`, `FOLLOW PENLIGHT`, `MILD↔SEVERE`, `PupilDilate_L/R`) wired; runtime cut over to v3 (`ICT-FaceKit`); `97/97` `pytest` tests + Dual 3D Gate passed (`topiq_nr-face` `0.7630` > v2 `0.7479`); ready for manual browser QA before tagging `v3-final`.
 - [ ] **Post-Approval Only:** Run 28-case benchmark (`scripts/run_benchmark.py`), generate blinded faculty packets (`scripts/build_eval_packets.py`), build Phase 7 Nursing Informatics reaction animations, integrate with Chansey HIS, and update thesis chapters.
 
 ---

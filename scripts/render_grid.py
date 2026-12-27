@@ -109,6 +109,7 @@ def _render_case(
     return {
         "image_path": str(out_png),
         "glb_path": str(glb_path) if (keep_glb and glb_path.exists()) else None,
+        "is_ict_native": bool(res.metadata.get("is_ict_native")),
         "is_flame_native": bool(res.metadata.get("is_flame_native")),
         "is_schematic": bool(res.metadata.get("is_schematic")),
         "model_source": res.metadata.get("model_source"),
@@ -188,6 +189,7 @@ def _stitch_sections_contact_sheet(
 
 def _summarize_manifest(engine: str, mode: str, timestamp: str, records: List[Dict[str, Any]]) -> Dict[str, Any]:
     latencies = [r["latency_ms"] for r in records]
+    ict_count = sum(1 for r in records if r.get("is_ict_native"))
     flame_count = sum(1 for r in records if r["is_flame_native"])
     schematic_count = sum(1 for r in records if r["is_schematic"])
     error_count = sum(1 for r in records if r.get("error"))
@@ -196,6 +198,7 @@ def _summarize_manifest(engine: str, mode: str, timestamp: str, records: List[Di
         "mode": mode,
         "generated_at": timestamp,
         "total_renders": len(records),
+        "ict_native_count": ict_count,
         "flame_native_count": flame_count,
         "schematic_count": schematic_count,
         "error_count": error_count,
@@ -300,7 +303,7 @@ def run_slices(
         title=f"Anatomica Arm 2 Grid — Engine {engine.upper()} (Slices Baseline)",
         subtitle=(
             f"Generated {timestamp} | {manifest['total_renders']} renders | "
-            f"FLAME-native: {manifest['flame_native_count']}/{manifest['total_renders']} | "
+            f"Native 3D: {(manifest['ict_native_count'] if engine == 'v3' else manifest['flame_native_count'])}/{manifest['total_renders']} | "
             f"Mean latency: {manifest['mean_latency_ms']:.1f} ms"
         ),
         out_path=out_dir / "contact_sheet.png",
@@ -369,12 +372,12 @@ def run_full(
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Render Arm 2 v2 contact-sheet grids.")
+    parser = argparse.ArgumentParser(description="Render Arm 2 contact-sheet grids (v3 ICT-FaceKit or v2 FLAME).")
     parser.add_argument(
         "--engine",
-        choices=["v2"],
-        default="v2",
-        help="Parametric engine version to run (v2 only).",
+        choices=["v2", "v3"],
+        default="v3",
+        help="Parametric engine version to run (default: v3).",
     )
     parser.add_argument(
         "--mode",
@@ -428,6 +431,7 @@ def main() -> None:
     print(
         f"Completed {args.mode} grid for engine={args.engine}: "
         f"{manifest['total_renders']} renders, "
+        f"ict_native={manifest['ict_native_count']}/{manifest['total_renders']}, "
         f"flame_native={manifest['flame_native_count']}/{manifest['total_renders']}, "
         f"schematic={manifest['schematic_count']}, "
         f"mean_latency={manifest['mean_latency_ms']} ms"

@@ -36,7 +36,7 @@ from src.pipeline.orchestrator import GenerationPipeline
 from src.renderers.flame import MONK_PALETTE, ciede2000, srgb_to_lab
 from src.utils.iqa import is_iqa_available, score_topiq_nr_face
 
-VALID_ARMS = ("arm1", "arm2_v2")
+VALID_ARMS = ("arm1", "arm2_v2", "arm2_v3")
 
 BENCHMARK_FIELDNAMES = [
     "case_id",
@@ -202,7 +202,11 @@ def _run_single_case_arm(
         "arm": arm_label,
         "arm2_engine": arm_data.get("arm2_engine")
         or rm.get("arm2_engine")
-        or ("v1" if arm_label == "arm2_v1" else ("v2" if arm_label == "arm2_v2" else "")),
+        or (
+            "v3"
+            if arm_label == "arm2_v3"
+            else ("v2" if arm_label == "arm2_v2" else ("v1" if arm_label == "arm2_v1" else ""))
+        ),
         "offscreen_backend": rm.get("offscreen_backend", ""),
         "status": arm_data.get("status", "error"),
         "is_mock": is_mock,
@@ -341,7 +345,7 @@ def run_benchmark(
     try:
         pipelines: Dict[str, GenerationPipeline] = {}
         for arm_label in arms:
-            eng = "v1" if arm_label == "arm2_v1" else "v2"
+            eng = "v3" if arm_label == "arm2_v3" else ("v2" if arm_label == "arm2_v2" else settings.arm2_engine)
             pipelines[arm_label] = GenerationPipeline(offline=offline, arm2_engine=eng)
 
         for idx, case in enumerate(cases, start=1):
@@ -394,7 +398,7 @@ def run_benchmark(
 def main() -> None:
     parser = argparse.ArgumentParser(description="Run Anatomica Chapter 4 Comparative Benchmark")
     parser.add_argument("--cases", type=Path, default=BASE_DIR / "config" / "benchmark_cases.json")
-    parser.add_argument("--arms", type=str, default="arm1,arm2_v2")
+    parser.add_argument("--arms", type=str, default="arm1,arm2_v3")
     parser.add_argument("--offline", action="store_true")
     parser.add_argument("--skip-iqa", action="store_true")
     parser.add_argument("--limit", type=int, default=None)

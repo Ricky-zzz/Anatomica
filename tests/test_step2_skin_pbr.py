@@ -63,8 +63,8 @@ def test_skin_pbr_zero_vertex_drift(tmp_path):
     )
     out_pbr = tmp_path / "with_pbr.png"
     out_raw = tmp_path / "no_pbr.png"
-    res_pbr = ParametricRenderer(enable_pbr=True).render(schema, out_pbr)
-    res_raw = ParametricRenderer(enable_pbr=False).render(schema, out_raw)
+    res_pbr = ParametricRenderer(engine="v2", enable_pbr=True).render(schema, out_pbr)
+    res_raw = ParametricRenderer(engine="v2", enable_pbr=False).render(schema, out_raw)
     assert res_pbr.metadata.get("pbr_applied") is True
     assert res_raw.metadata.get("pbr_applied") is False
 
@@ -140,7 +140,7 @@ def test_clinical_uv_overlays_wetness_and_wrinkles():
 def test_v2_glb_embeds_full_pbr_textures(tmp_path):
     schema = TraitSchema(sex=Sex.FEMALE, age=AgeGroup.ADULT, age_years=35.0, skin_tone=MonkSkinTone.MONK_04)
     out_png = tmp_path / "pbr_glb.png"
-    res = ParametricRenderer().render(schema, out_png)
+    res = ParametricRenderer(engine="v2").render(schema, out_png)
     assert res.error is None
     assert res.metadata.get("pbr_applied") is True
     glb_bytes = out_png.with_suffix(".glb").read_bytes()

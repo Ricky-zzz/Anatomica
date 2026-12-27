@@ -62,7 +62,7 @@ def test_settings_offscreen_validation():
 @requires_step4
 def test_glb_export_writes_node_extras_and_roundtrips(tmp_path):
     schema = _sample_schema()
-    renderer = ParametricRenderer(offscreen_backend="pyrender", render_size=512)
+    renderer = ParametricRenderer(engine="v2", offscreen_backend="pyrender", render_size=512)
 
     out_a = tmp_path / "a.png"
     out_b = tmp_path / "b.png"
@@ -134,7 +134,7 @@ def test_web_app_serves_shared_viewer_and_render_page():
 @requires_step4
 def test_playwright_three_offscreen_capture_speed_and_determinism(tmp_path):
     schema = _sample_schema()
-    renderer = ParametricRenderer(offscreen_backend="web", render_size=1024)
+    renderer = ParametricRenderer(engine="v2", offscreen_backend="web", render_size=1024)
 
     png_1 = tmp_path / "web_1.png"
     res_1 = renderer.render(schema, png_1)
@@ -167,7 +167,7 @@ def test_playwright_three_offscreen_capture_speed_and_determinism(tmp_path):
 def test_playwright_multiview_capture(tmp_path):
     schema = _sample_schema()
     png_path = tmp_path / "mv.png"
-    res = ParametricRenderer(offscreen_backend="web", render_size=512).render(schema, png_path)
+    res = ParametricRenderer(engine="v2", offscreen_backend="web", render_size=512).render(schema, png_path)
     assert res.error is None
 
     views = capture_glb_multiview(
@@ -193,7 +193,7 @@ def test_offscreen_pyrender_fallback_and_explicit_override(tmp_path, monkeypatch
 
     # 1. Explicit pyrender override
     out_py = tmp_path / "explicit_py.png"
-    res_py = ParametricRenderer(offscreen_backend="pyrender", render_size=512).render(schema, out_py)
+    res_py = ParametricRenderer(engine="v2", offscreen_backend="pyrender", render_size=512).render(schema, out_py)
     assert res_py.error is None
     assert res_py.metadata["offscreen_backend"] == "pyrender"
     with Image.open(out_py) as im:
@@ -207,7 +207,7 @@ def test_offscreen_pyrender_fallback_and_explicit_override(tmp_path, monkeypatch
 
     monkeypatch.setattr(wc, "capture_glb_png", _boom)
     out_fb = tmp_path / "fallback_py.png"
-    res_fb = ParametricRenderer(offscreen_backend="auto", render_size=512).render(schema, out_fb)
+    res_fb = ParametricRenderer(engine="v2", offscreen_backend="auto", render_size=512).render(schema, out_fb)
     assert res_fb.error is None
     assert res_fb.metadata["offscreen_backend"] == "pyrender"
     assert out_fb.exists()

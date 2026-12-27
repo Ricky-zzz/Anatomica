@@ -58,11 +58,12 @@ class Settings(BaseSettings):
     )
 
     # 3D Asset Configuration (Arm 2)
-    arm2_engine: str = Field(default="v2", validation_alias="ARM2_ENGINE")
+    arm2_engine: str = Field(default="v3", validation_alias="ARM2_ENGINE")
     arm2_offscreen_backend: str = Field(default="auto", validation_alias="ARM2_OFFSCREEN_BACKEND")
     arm2_render_size: int = Field(default=1024, validation_alias="ARM2_RENDER_SIZE")
     skin_texture_size: int = Field(default=1024, validation_alias="SKIN_TEXTURE_SIZE")
     flame_model_path: Path = BASE_DIR / "assets" / "flame" / "flame2023.pkl"
+    ict_model_path: Path = BASE_DIR / "assets" / "ict" / "ict_model.npz"
     default_skin_tone: str = Field(default="monk_4", validation_alias="DEFAULT_SKIN_TONE")
     max_edit_loops: int = Field(default=1, validation_alias="MAX_EDIT_LOOPS")
 
@@ -78,8 +79,8 @@ class Settings(BaseSettings):
     @classmethod
     def _validate_arm2_engine(cls, value: str) -> str:
         normalized = (value or "").strip().lower()
-        if normalized != "v2":
-            raise ValueError(f"Unsupported ARM2_ENGINE '{value}'. Only 'v2' is supported.")
+        if normalized not in {"v2", "v3"}:
+            raise ValueError(f"Unsupported ARM2_ENGINE '{value}'. Expected 'v3' (ICT-FaceKit) or 'v2' (FLAME).")
         return normalized
 
     @field_validator("arm2_offscreen_backend")
