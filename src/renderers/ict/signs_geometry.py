@@ -174,8 +174,10 @@ def apply_ict_clinical_deformations(
 
     if edema_w > 0.0:
         ew = min(edema_w, 1.2)
-        facs_weights["eyeSquint_L"] = 0.22 * ew
-        facs_weights["eyeSquint_R"] = 0.22 * ew
+        facs_weights["eyeSquint_L"] = 0.38 * ew
+        facs_weights["eyeSquint_R"] = 0.38 * ew
+        facs_weights["eyeBlink_L"] = min(max(facs_weights.get("eyeBlink_L", 0.0), 0.16 * ew), 0.72)
+        facs_weights["eyeBlink_R"] = min(max(facs_weights.get("eyeBlink_R", 0.0), 0.16 * ew), 0.72)
 
     if facs_weights:
         v += model.combine_expression_deltas(facs_weights).astype(np.float64)
@@ -235,8 +237,8 @@ def apply_ict_clinical_deformations(
             front_e = _smoothstep(eye_c[2] - 0.2, eye_c[2] + 1.0, v[:, 2]) * skin_mask.astype(np.float64)
             lower_puff = np.exp(-(((sx) / 1.95) ** 2 + ((sy + 1.15) / 0.78) ** 2)) * front_e
             upper_puff = np.exp(-(((sx) / 1.80) ** 2 + ((sy - 0.95) / 0.65) ** 2)) * front_e
-            v[:, 2] += 0.34 * edema_w * lower_puff + 0.24 * edema_w * upper_puff
-            v[:, 1] -= 0.08 * edema_w * lower_puff + 0.07 * edema_w * upper_puff
+            v[:, 2] += 0.52 * edema_w * lower_puff + 0.38 * edema_w * upper_puff
+            v[:, 1] -= 0.14 * edema_w * lower_puff + 0.09 * edema_w * upper_puff
 
     # 5. Open-ended custom_cues: `swelling` smooth volume expansion
     for eff in effects:

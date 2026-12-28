@@ -306,7 +306,7 @@ def _load_cotton_jersey_pbr(
     with Image.open(diff_p) as im:
         d_arr = np.asarray(im.convert("RGB").resize((res, res), Image.Resampling.BILINEAR), dtype=np.float32)
     luma = (0.299 * d_arr[..., 0] + 0.587 * d_arr[..., 1] + 0.114 * d_arr[..., 2]) / 255.0
-    luma_norm = np.clip(luma / max(float(luma.mean()), 0.2), 0.78, 1.22)
+    luma_norm = np.clip(luma / max(float(luma.mean()), 0.2), 0.72, 1.28)
     tint = np.asarray(tint_rgb, dtype=np.float32)
     diff_im = Image.fromarray(np.clip(luma_norm[..., None] * tint[None, None, :], 0, 255).astype(np.uint8), mode="RGB")
 
@@ -418,7 +418,8 @@ def build_ict_shirt_bust(
     lat_lift = np.maximum(0.0, trap_max_y + 0.85 - collar_y_back) * (cos_t ** 2)
 
     # Ring profile: (rx, rz, y_prof, blend_z, v_coord)
-    # Rings 0-1 form a crisp rolled crew-neck rib hem tucked close around the neck column
+    # Rings 0-1 form a crisp rolled crew-neck rib hem; intermediate shoulder-slope rings
+    # avoid sharp trapezoid shoulder corners; final ring tucks inward so bottom cap stays hidden.
     c_rx = neck_rx * 1.06
     c_rz = neck_rz * 1.12
     ring_defs = [
@@ -426,11 +427,13 @@ def build_ict_shirt_bust(
         (c_rx * 1.04, c_rz * 1.04, collar_base_y + 0.55 + lat_lift * 0.70, 0.0, 0.04),
         (c_rx * 1.14, c_rz * 1.12, collar_base_y + 0.25 + lat_lift * 0.85, 0.18, 0.09),
         (max(c_rx * 1.36, chest_max_x * 0.92), c_rz * 1.20, collar_base_y - 0.25 + lat_lift * 0.95, 0.48, 0.18),
-        (max(chest_max_x * 1.18, sh_hw * 0.76), max(c_rz * 1.28, chest_rz * 0.94), collar_base_y - 1.35 + lat_lift * 0.70 - 0.55 * (cos_t ** 2), 0.78, 0.36),
-        (sh_hw * 0.94, chest_rz * 1.02, -16.6 - 1.25 * (cos_t ** 2), 0.96, 0.58),
-        (sh_hw * 1.02, chest_rz * 1.06, -19.2 - 1.35 * (cos_t ** 2), 1.00, 0.78),
-        (sh_hw * 1.00, chest_rz * 1.02, bust_bot_y + 1.2, 1.00, 0.92),
-        (sh_hw * 0.95, chest_rz * 0.97, bust_bot_y, 1.00, 1.00),
+        (max(chest_max_x * 1.10, sh_hw * 0.66), max(c_rz * 1.25, chest_rz * 0.90), collar_base_y - 0.88 + lat_lift * 0.80 - 0.35 * (cos_t ** 2), 0.68, 0.28),
+        (max(chest_max_x * 1.22, sh_hw * 0.82), max(c_rz * 1.30, chest_rz * 0.96), collar_base_y - 1.72 + lat_lift * 0.58 - 0.72 * (cos_t ** 2), 0.86, 0.42),
+        (sh_hw * 0.93, chest_rz * 1.01, -16.1 - 1.15 * (cos_t ** 2), 0.96, 0.58),
+        (sh_hw * 0.99, chest_rz * 1.04, -18.3 - 1.30 * (cos_t ** 2), 1.00, 0.74),
+        (sh_hw * 1.01, chest_rz * 1.05, -20.2 - 1.35 * (cos_t ** 2), 1.00, 0.86),
+        (sh_hw * 0.97, chest_rz * 1.01, bust_bot_y + 1.0, 1.00, 0.94),
+        (sh_hw * 0.90, chest_rz * 0.92, bust_bot_y, 1.00, 1.00),
     ]
 
     rings = []
@@ -443,7 +446,7 @@ def build_ict_shirt_bust(
         y_p = np.broadcast_to(np.asarray(y_prof, dtype=np.float64), (n_seg,))
         rings.append(np.stack([x_p, y_p, z_p], axis=1))
         for j in range(n_seg):
-            uvs.append([3.6 * (j / n_seg), 2.4 * v_coord])
+            uvs.append([5.0 * (j / n_seg), 3.4 * v_coord])
 
     # Duplicate seam column so UV wraps seamlessly from U=0 to U=3.6
     # Actually use simple ring closure; U tiling seam sits at rear right (-X/0)
@@ -493,7 +496,7 @@ def build_ict_shirt_bust(
     cap_faces = [[bot_start + j, bot_idx, bot_start + ((j + 1) % n_seg)] for j in range(n_seg)]
     faces_arr = np.vstack([np.asarray(faces_list, dtype=np.int32), np.asarray(cap_faces, dtype=np.int32)])
 
-    cj = _load_cotton_jersey_pbr(res=512, tint_rgb=fabric_tint_rgb)
+    cj = _load_cotton_jersey_pbr(res=1024, tint_rgb=fabric_tint_rgb)
     if cj is not None:
         mat = PBRMaterial(
             name="mat_shirt_bust",
@@ -551,544 +554,65 @@ def export_ict_character_preview_glb(
     face_resolution: int = 2048,
     backhead_resolution: int = 1024,
 ) -> Dict[str, Any]:
-    """Assemble and export a complete cohesive Phase 4/5 ICT-FaceKit character bust `.glb`.
+    """Thin compatibility wrapper delegating to production `build_ict_scene` + `export_ict_glb`."""
+    from src.renderers.ict.export import build_ict_scene, export_ict_glb
 
-    Combines:
-      - Phase 2 demographic shape + craniofacial proportions
-      - Phase 3 2K Skin PBR + real-time SSS + Phase 4 hairline/brow-bed/lashline compositing
-      - Phase 4 alive game eyes (vascular sclera, radial iris, additive cornea dome,
-        upper-lid shadow `M_EyeOcclusion`, wet pink caruncle `M_EyeBlend`, subtle tear meniscus,
-        feathered multi-layered eyelashes)
-      - Phase 4 natural warm ivory teeth & moist satin oral mucosa with throat AO
-      - Phase 4 fuller lower-set 3D strand eyebrows (with brow morph target propagation)
-      - Phase 4 smoothed strand-textured hair (strictly cranium-bound: 0.0 cm jaw/smile movement)
-      - Phase 4 fitted CC0 `cotton_jersey` clinical shirt bust
-      - Phase 5 clinical signs (11 standardized signs + 5 `custom_cues` + skin-conforming wet films)
-    """
-    ict = model if model is not None else load_ict_model()
-    eff_age = resolve_ict_age_years(schema) if age_years is None else float(age_years)
-
-    if verts_cm is None or iris_scale is None:
-        shape = evaluate_demographic_shape(ict, sex=schema.sex.value, age_group=schema.age.value, age_years=eff_age)
-        v_cm = shape.verts_cm if verts_cm is None else np.asarray(verts_cm, dtype=np.float32)
-        eff_iris_scale = shape.iris_scale_factor if iris_scale is None else float(iris_scale)
-        eff_bmi = shape.bmi_offset
-    else:
-        v_cm = np.asarray(verts_cm, dtype=np.float32)
-        eff_iris_scale = float(iris_scale)
-        eff_bmi = infer_bmi_from_schema(schema)
-
-    # Phase 5 clinical parameter mapping & structural deformations (0.0 mm drift when healthy)
-    clinical_params = map_ict_clinical_parameters(schema) if apply_clinical_signs else {
-        "material_tints": {},
-        "blendshape_weights": {},
-        "custom_3d_effects": [],
-        "unsupported_custom_cues": [],
-    }
-    unsupported_cues = list(clinical_params.get("unsupported_custom_cues") or [])
-    if unsupported_cues:
-        logger.warning(
-            "ICT clinical export: unsupported 'other' custom_cues skipped in 3D: %s",
-            [c.get("id") or c.get("description") for c in unsupported_cues],
-        )
-
-    clinical_active = has_active_clinical_effects(clinical_params)
-    tints = clinical_params.get("material_tints") or {}
-    if clinical_active:
-        v_cm, _clin_diag = apply_ict_clinical_deformations(v_cm, ict, clinical_params)
-
-    welded_normals = ict.compute_welded_skin_normals(v_cm)
-
-    # Resolve skin darkness for ocular/oral harmony
-    monk_rgb_u8 = MONK_PALETTE.get(schema.skin_tone.value, (228, 184, 144))
-    monk_rgb = np.array(monk_rgb_u8, dtype=np.float32) / 255.0
-    target_lab = srgb_to_lab(monk_rgb[None, :])[0]
-    skin_darkness = float(np.clip((76.0 - float(target_lab[0])) / 56.0, 0.0, 1.0))
-
-    # Resolve grooming appearance
-    groom = infer_hair_appearance(schema, eff_age, style_override=hair_style, color_override=hair_color)
-    eff_hair_style = str(groom["hair_style"])
-    eff_hairline_style = str(groom["hairline_style"])
-    eff_hair_rgb: Tuple[int, int, int] = groom["hair_color_rgb"]  # type: ignore[assignment]
-    eff_brow_var = str(groom["brow_variant"])
-    eff_brow_rgb: Tuple[int, int, int] = groom["brow_color_rgb"]  # type: ignore[assignment]
-    eff_brow_shadow = float(groom["brow_shadow_strength"])
-    eff_lash_rgb: Tuple[int, int, int] = groom["lash_color_rgb"]  # type: ignore[assignment]
-    eff_lashline_str = float(groom["lashline_strength"])
-    eff_eye_color = eye_color if eye_color is not None else infer_eye_color(schema)
-
-    # Compose 2K skin PBR + Phase 4 grooming + Phase 5 clinical chromatic signs & wetness
-    skin_pbr: ICTSkinPBRResult = compose_ict_skin_pbr(
-        schema,
-        age_years=eff_age,
-        face_resolution=face_resolution,
-        backhead_resolution=backhead_resolution,
-        use_cache=use_skin_cache,
-        hair_color_rgb=eff_hair_rgb if eff_hairline_style != "none" else None,
-        hairline_style=eff_hairline_style,
-        brow_variant=eff_brow_var,
-        brow_color_rgb=eff_brow_rgb,
-        brow_shadow_strength=eff_brow_shadow,
-        lashline_strength=eff_lashline_str,
-        lash_color_rgb=eff_lash_rgb,
-        clinical_params=clinical_params if clinical_active else None,
-    )
-
-    # Canonical FACS morph targets in cm
-    canonical_morphs_cm: Dict[str, np.ndarray] = {}
-    if include_morphs:
-        canonical_morphs_cm = {
-            "jaw_open": ict.get_expression_delta("jawOpen", 1.0),
-            "smile_left": ict.combine_expression_deltas({"mouthSmile_L": 1.0, "cheekSquint_L": 0.28, "mouthDimple_L": 0.18}),
-            "smile_right": ict.combine_expression_deltas({"mouthSmile_R": 1.0, "cheekSquint_R": 0.28, "mouthDimple_R": 0.18}),
-            "brow_left": ict.combine_expression_deltas({"browInnerUp_L": 0.85, "browOuterUp_L": 0.75}),
-            "brow_right": ict.combine_expression_deltas({"browInnerUp_R": 0.85, "browOuterUp_R": 0.75}),
-            "blink_left": ict.get_expression_delta("eyeBlink_L", 1.0),
-            "blink_right": ict.get_expression_delta("eyeBlink_R", 1.0),
+    clinical_params = (
+        map_ict_clinical_parameters(schema)
+        if apply_clinical_signs
+        else {
+            "material_tints": {},
+            "blendshape_weights": {},
+            "custom_3d_effects": [],
+            "unsupported_custom_cues": [],
         }
-        if "PupilDilate_L" in ict.expression_index and "PupilDilate_R" in ict.expression_index:
-            canonical_morphs_cm["pupil_dilate_left"] = ict.get_expression_delta("PupilDilate_L", 1.0)
-            canonical_morphs_cm["pupil_dilate_right"] = ict.get_expression_delta("PupilDilate_R", 1.0)
-
-    skin_params_meta = {
-        "normal_scale": float(skin_pbr.normal_scale),
-        "sss_strength": float(skin_pbr.sss_strength if sss_enabled else 0.0),
-        "sss_tint": list(skin_pbr.sss_tint_rgb),
-        "sss_aux_in_ao": True,
-        "ao_intensity": float(skin_pbr.ao_intensity),
-        "clearcoat": float(skin_pbr.clearcoat_strength),
-    }
-
-    # Build Phase 4/5 ocular & oral textures
-    jaund_sclera = float(tints.get("sclera_tint_yellow", 0.0))
-    glassy_lvl = float(tints.get("glassy_eyes_level", 0.0))
-    ep_l = float(tints.get("epiphora_left", 0.0))
-    ep_r = float(tints.get("epiphora_right", 0.0))
-    tear_boost_l = float(np.clip(max(ep_l, 0.55 * glassy_lvl), 0.0, 1.0))
-    tear_boost_r = float(np.clip(max(ep_r, 0.55 * glassy_lvl), 0.0, 1.0))
-    split_lacrimal = abs(tear_boost_l - tear_boost_r) >= 1e-4
-
-    ep_red_l = float(np.clip(0.45 + 0.55 * ep_l, 0.0, 1.0)) if ep_l > 0.0 else 0.0
-    ep_red_r = float(np.clip(0.45 + 0.55 * ep_r, 0.0, 1.0)) if ep_r > 0.0 else 0.0
-
-    sclera_tex_l = make_ict_sclera_texture(
-        size=512,
-        iris_scale=eff_iris_scale,
-        age_years=eff_age,
-        conjunctival_redness=ep_red_l,
-        jaundice_level=jaund_sclera,
-        glassy_level=max(glassy_lvl, 0.50 * ep_l),
     )
-    sclera_tex_r = sclera_tex_l if abs(ep_l - ep_r) < 1e-4 else make_ict_sclera_texture(
-        size=512,
-        iris_scale=eff_iris_scale,
-        age_years=eff_age,
-        conjunctival_redness=ep_red_r,
-        jaundice_level=jaund_sclera,
-        glassy_level=max(glassy_lvl, 0.50 * ep_r),
+    eff_schema = (
+        schema.model_copy(update={"age_years": float(age_years)})
+        if age_years is not None and schema.age_years != age_years
+        else schema
     )
-    iris_tex = make_ict_iris_texture(size=512, eye_color=eff_eye_color, iris_scale=eff_iris_scale, age_years=eff_age)
-    occ_tex = make_ict_eye_occlusion_texture(size=256, skin_darkness=skin_darkness)
-    blend_tex = make_ict_eye_blend_texture(size=256, skin_darkness=skin_darkness, irritation_level=max(ep_red_l, ep_red_r))
-    lac_tex = make_ict_lacrimal_texture(size=256, tear_boost=tear_boost_l)
-    lash_tex = make_ict_eyelash_texture(size=512, lash_color_rgb=eff_lash_rgb, age_years=eff_age)
-    teeth_tex = make_ict_teeth_texture(ict, size=512, age_years=eff_age)
-    gums_tex = make_ict_gums_tongue_texture(
-        ict,
-        size=512,
-        skin_darkness=skin_darkness,
-        pallor_level=float(tints.get("lips_pallor_level", 0.0)),
-        cyanosis_level=float(tints.get("lips_cyanosis_level", 0.0)),
+    scene, meta = build_ict_scene(
+        schema=eff_schema,
+        params=clinical_params,
+        model=model,
+        enable_pbr=True,
+        enable_attachments=True,
+        enable_morphs=bool(include_morphs),
+        sss_enabled=bool(sss_enabled),
+        face_resolution=int(face_resolution),
+        backhead_resolution=int(backhead_resolution),
+        use_skin_cache=bool(use_skin_cache),
+        hair_style=hair_style,
+        hair_color=hair_color,
+        eye_color=eye_color,
+        include_shirt=bool(include_shirt),
     )
-
-    scene = trimesh.Scene()
-    morph_targets_by_node: Dict[str, Dict[str, np.ndarray]] = {}
-
-    for mat_name in ict.material_names:
-        # Unilateral epiphora splits M_LacrimalFluid into Left (+X) & Right (-X) nodes
-        if mat_name == "M_LacrimalFluid" and split_lacrimal:
-            lac_sub = ict.submeshes["M_LacrimalFluid"]
-            lac_x = ict.v_neutral[lac_sub.orig_v, 0]
-            for side_tag, side_cond, tb_val in (
-                ("M_LacrimalFluidLeft", lac_x > 0.0, tear_boost_l),
-                ("M_LacrimalFluidRight", lac_x < 0.0, tear_boost_r),
-            ):
-                f_mask = np.all(side_cond[lac_sub.faces], axis=1)
-                kept_f = lac_sub.faces[f_mask]
-                if len(kept_f) == 0:
-                    continue
-                uniq_l, inv = np.unique(kept_f.ravel(), return_inverse=True)
-                s_faces = inv.reshape(-1, 3).astype(np.int32)
-                s_orig = lac_sub.orig_v[uniq_l].astype(np.int32)
-                s_uv = lac_sub.uv[uniq_l].astype(np.float32)
-                s_pos = ict.to_viewer_space(v_cm[s_orig])
-                s_pbr = PBRMaterial(
-                    name=f"mat_{side_tag}",
-                    baseColorTexture=make_ict_lacrimal_texture(size=256, tear_boost=tb_val),
-                    alphaMode="BLEND",
-                    metallicFactor=0.0,
-                    roughnessFactor=0.03,
-                )
-                s_tm = trimesh.Trimesh(
-                    vertices=s_pos,
-                    faces=s_faces,
-                    visual=TextureVisuals(uv=s_uv, material=s_pbr),
-                    process=False,
-                )
-                s_tm.metadata["ict_submesh"] = side_tag
-                s_tm.metadata["anatomica_material"] = "lacrimal_meniscus"
-                scene.add_geometry(s_tm, node_name=side_tag, geom_name=side_tag)
-                if canonical_morphs_cm:
-                    s_morphs: Dict[str, np.ndarray] = {}
-                    for t_name, d_cm in canonical_morphs_cm.items():
-                        sd = ict.delta_to_viewer_space(d_cm[s_orig])
-                        if float(np.max(np.abs(sd))) > 1e-6:
-                            s_morphs[t_name] = sd
-                    if s_morphs:
-                        morph_targets_by_node[side_tag] = s_morphs
-            continue
-
-        pos, faces, uv, v_normals = ict.extract_submesh(
-            mat_name,
-            verts_cm=v_cm,
-            viewer_space=True,
-            welded_skin_normals=welded_normals,
-        )
-        meta: Dict[str, Any] = {"ict_submesh": mat_name}
-
-        if mat_name == "M_Face":
-            pbr = PBRMaterial(
-                name="mat_M_Face",
-                baseColorTexture=skin_pbr.face_albedo,
-                normalTexture=skin_pbr.face_normal,
-                metallicRoughnessTexture=skin_pbr.face_metallic_roughness,
-                occlusionTexture=skin_pbr.face_ao_sss,
-                metallicFactor=0.0,
-                roughnessFactor=1.0,
-            )
-            meta["anatomica_material"] = "skin"
-            meta["anatomica_skin_params"] = dict(skin_params_meta)
-        elif mat_name == "M_BackHead":
-            pbr = PBRMaterial(
-                name="mat_M_BackHead",
-                baseColorTexture=skin_pbr.backhead_albedo,
-                normalTexture=skin_pbr.backhead_normal,
-                metallicRoughnessTexture=skin_pbr.backhead_metallic_roughness,
-                occlusionTexture=skin_pbr.backhead_ao_sss,
-                metallicFactor=0.0,
-                roughnessFactor=1.0,
-                doubleSided=True,
-            )
-            meta["anatomica_material"] = "skin"
-            meta["anatomica_skin_params"] = dict(skin_params_meta)
-        elif mat_name == "M_Teeth":
-            pbr = PBRMaterial(
-                name="mat_M_Teeth",
-                baseColorTexture=teeth_tex,
-                metallicFactor=0.0,
-                roughnessFactor=0.28,
-            )
-            meta["anatomica_material"] = "teeth"
-        elif mat_name == "M_GumsTongue":
-            pbr = PBRMaterial(
-                name="mat_M_GumsTongue",
-                baseColorTexture=gums_tex,
-                metallicFactor=0.0,
-                roughnessFactor=0.34,
-                doubleSided=True,
-            )
-            meta["anatomica_material"] = "mucosa"
-        elif mat_name in ("M_ScleraLeft", "M_ScleraRight"):
-            pbr = PBRMaterial(
-                name=f"mat_{mat_name}",
-                baseColorTexture=sclera_tex_l if mat_name == "M_ScleraLeft" else sclera_tex_r,
-                alphaMode="BLEND",
-                metallicFactor=0.0,
-                roughnessFactor=0.08,
-            )
-            meta["anatomica_material"] = "eye_sclera"
-        elif mat_name in ("M_IrisLeft", "M_IrisRight"):
-            pbr = PBRMaterial(
-                name=f"mat_{mat_name}",
-                baseColorTexture=iris_tex,
-                metallicFactor=0.0,
-                roughnessFactor=0.44,
-            )
-            meta["anatomica_material"] = "eye_iris"
-        elif mat_name == "M_LacrimalFluid":
-            pbr = PBRMaterial(
-                name="mat_M_LacrimalFluid",
-                baseColorTexture=lac_tex,
-                alphaMode="BLEND",
-                metallicFactor=0.0,
-                roughnessFactor=0.03,
-            )
-            meta["anatomica_material"] = "lacrimal_meniscus"
-        elif mat_name == "M_EyeBlend":
-            pbr = PBRMaterial(
-                name="mat_M_EyeBlend",
-                baseColorTexture=blend_tex,
-                alphaMode="BLEND",
-                metallicFactor=0.0,
-                roughnessFactor=0.20,
-                doubleSided=True,
-            )
-            meta["anatomica_material"] = "eye_blend"
-        elif mat_name == "M_EyeOcclusion":
-            pbr = PBRMaterial(
-                name="mat_M_EyeOcclusion",
-                baseColorTexture=occ_tex,
-                alphaMode="BLEND",
-                metallicFactor=0.0,
-                roughnessFactor=0.95,
-                doubleSided=True,
-            )
-            meta["anatomica_material"] = "eye_occlusion"
-        elif mat_name == "M_EyeLashes":
-            pbr = PBRMaterial(
-                name="mat_M_EyeLashes",
-                baseColorTexture=lash_tex,
-                alphaMode="BLEND",
-                metallicFactor=0.0,
-                roughnessFactor=0.56,
-                doubleSided=True,
-            )
-            meta["anatomica_material"] = "eyelashes"
-        else:
-            pbr = PBRMaterial(name=f"mat_{mat_name}", metallicFactor=0.0, roughnessFactor=0.7)
-
-        tm = trimesh.Trimesh(
-            vertices=pos,
-            faces=faces,
-            vertex_normals=v_normals,
-            visual=TextureVisuals(uv=uv, material=pbr),
-            process=False,
-        )
-        tm.metadata.update(meta)
-        scene.add_geometry(tm, node_name=mat_name, geom_name=mat_name)
-
-        if canonical_morphs_cm:
-            node_morphs: Dict[str, np.ndarray] = {}
-            for t_name, d_cm in canonical_morphs_cm.items():
-                sub_d = ict.project_delta_to_submesh(mat_name, d_cm, viewer_space=True)
-                if float(np.max(np.abs(sub_d))) > 1e-6:
-                    node_morphs[t_name] = sub_d
-            if node_morphs:
-                morph_targets_by_node[mat_name] = node_morphs
-
-    # Native convex corneal specular dome (additive clearcoat catchlight, zero milky haze!)
-    for side in ("left", "right"):
-        c_pos, c_faces, c_uv, c_orig = extract_cornea_cap_submesh(ict, side, v_cm)
-        c_pbr = PBRMaterial(
-            name=f"mat_eye_cornea_{side}",
-            baseColorFactor=[0, 0, 0, 210],
-            alphaMode="BLEND",
-            metallicFactor=0.0,
-            roughnessFactor=0.03,
-        )
-        c_node = f"eye_cornea_{side}"
-        c_tm = trimesh.Trimesh(
-            vertices=c_pos,
-            faces=c_faces,
-            visual=TextureVisuals(uv=c_uv, material=c_pbr),
-            process=False,
-        )
-        c_tm.metadata["anatomica_material"] = "eye_cornea_additive"
-        ep_side = ep_l if side == "left" else ep_r
-        side_glassy = max(glassy_lvl, 0.55 * ep_side)
-        if side_glassy > 0.0:
-            c_tm.metadata["anatomica_glassy_boost"] = float(side_glassy)
-        scene.add_geometry(c_tm, node_name=c_node, geom_name=c_node)
-        if canonical_morphs_cm:
-            c_morphs: Dict[str, np.ndarray] = {}
-            for t_name, d_cm in canonical_morphs_cm.items():
-                cd = ict.delta_to_viewer_space(d_cm[c_orig])
-                if float(np.max(np.abs(cd))) > 1e-6:
-                    c_morphs[t_name] = cd
-            if c_morphs:
-                morph_targets_by_node[c_node] = c_morphs
-
-    # Sealed dark pharyngeal throat cap behind M_GumsTongue
-    cap_pos, cap_faces, cap_uv = ict.evaluate_oral_cavity_shell(
-        verts_cm=v_cm,
-        viewer_space=True,
-        pharyngeal_cap_only=True,
-    )
-    cap_pbr = PBRMaterial(
-        name="mat_M_OralCavity",
-        baseColorFactor=[12, 4, 6, 255],
-        metallicFactor=0.0,
-        roughnessFactor=0.98,
-        doubleSided=True,
-    )
-    cap_tm = trimesh.Trimesh(
-        vertices=cap_pos,
-        faces=cap_faces,
-        visual=TextureVisuals(uv=cap_uv, material=cap_pbr),
-        process=False,
-    )
-    cap_tm.metadata["ict_submesh"] = "M_OralCavity"
-    scene.add_geometry(cap_tm, node_name="M_OralCavity", geom_name="M_OralCavity")
-    if canonical_morphs_cm:
-        cap_morphs: Dict[str, np.ndarray] = {}
-        for t_name, d_cm in canonical_morphs_cm.items():
-            cap_d = ict.project_delta_to_oral_cavity_shell(d_cm, viewer_space=True, pharyngeal_cap_only=True)
-            if float(np.max(np.abs(cap_d))) > 1e-6:
-                cap_morphs[t_name] = cap_d
-        if cap_morphs:
-            morph_targets_by_node["M_OralCavity"] = cap_morphs
-
-    # Phase 4 fitted fuller lower-set 3D strand eyebrows (move naturally with brow morphs!)
-    brow_att = load_ict_attachment(f"eyebrow_{eff_brow_var}")
-    brow_pos_cm = brow_att.evaluate(v_cm)
-    brow_pos_vw = ict.to_viewer_space(brow_pos_cm)
-    brow_pbr = PBRMaterial(
-        name="mat_eyebrow_cards",
-        baseColorFactor=[eff_brow_rgb[0], eff_brow_rgb[1], eff_brow_rgb[2], 255],
-        metallicFactor=0.0,
-        roughnessFactor=0.68,
-        doubleSided=True,
-    )
-    brow_tm = trimesh.Trimesh(
-        vertices=brow_pos_vw,
-        faces=brow_att.faces,
-        visual=TextureVisuals(uv=np.zeros((len(brow_pos_vw), 2), dtype=np.float32), material=brow_pbr),
-        process=False,
-    )
-    brow_tm.metadata["anatomica_material"] = "eyebrows"
-    scene.add_geometry(brow_tm, node_name="eyebrow_cards", geom_name="eyebrow_cards")
-    if canonical_morphs_cm:
-        b_morphs: Dict[str, np.ndarray] = {}
-        for t_name in ("brow_left", "brow_right"):
-            if t_name in canonical_morphs_cm:
-                bd = ict.delta_to_viewer_space(brow_att.project_delta(canonical_morphs_cm[t_name]))
-                if float(np.max(np.abs(bd))) > 1e-6:
-                    b_morphs[t_name] = bd
-        if b_morphs:
-            morph_targets_by_node["eyebrow_cards"] = b_morphs
-
-    # Phase 4 smoothed strand-textured hair (strictly cranium-bound -> 0.0 cm jaw/smile morphs)
-    if eff_hair_style != "none":
-        hair_att = load_ict_attachment(f"hair_{eff_hair_style}")
-        hair_pos_cm = hair_att.evaluate(v_cm)
-        hair_pos_cm = _apply_hair_clearance_cm(
-            hair_pos_cm,
-            ict,
-            v_cm,
-            welded_normals,
-            min_clearance_cm=0.18 if hair_att.is_wispy else 0.24,
-        )
-        hair_pos_vw = ict.to_viewer_space(hair_pos_cm)
-        hair_n = _compute_smooth_normals(hair_pos_vw, hair_att.faces)
-        h_diff, h_norm, h_mr = _load_tinted_hair_maps(hair_att, eff_hair_rgb)
-        h_pbr = PBRMaterial(
-            name="mat_hair_cards",
-            baseColorTexture=h_diff,
-            normalTexture=h_norm,
-            metallicRoughnessTexture=h_mr,
-            alphaMode="BLEND" if hair_att.is_wispy else "MASK",
-            alphaCutoff=None if hair_att.is_wispy else (0.16 if eff_hair_style == "curly" else 0.28),
-            metallicFactor=0.0,
-            roughnessFactor=1.0 if h_mr is not None else 0.58,
-            doubleSided=True,
-        )
-        h_tm = trimesh.Trimesh(
-            vertices=hair_pos_vw,
-            faces=hair_att.faces,
-            vertex_normals=hair_n,
-            visual=TextureVisuals(uv=hair_att.uv if hair_att.uv is not None else np.zeros((len(hair_pos_vw), 2), dtype=np.float32), material=h_pbr),
-            process=False,
-        )
-        h_tm.metadata["anatomica_material"] = "hair"
-        scene.add_geometry(h_tm, node_name="hair_cards", geom_name="hair_cards")
-
-    # Phase 4 fitted clinical shirt bust (Poly Haven CC0 cotton_jersey PBR)
-    if include_shirt:
-        shirt_tm = build_ict_shirt_bust(ict, v_cm, schema, age_years=eff_age, bmi_offset=eff_bmi)
-        scene.add_geometry(shirt_tm, node_name="shirt_bust", geom_name="shirt_bust")
-
-    # Phase 5 skin-conforming wet secretion films & glossy bleeding laceration details
-    wet_secretion_nodes: List[str] = []
-    if clinical_active:
-        clinical_meshes = list(build_ict_wet_secretion_meshes(ict, v_cm, welded_normals, clinical_params))
-        clinical_meshes.extend(build_ict_custom_cue_meshes(ict, v_cm, welded_normals, clinical_params, skin_rgb=monk_rgb_u8))
-        for cm_name, cm_tm, cm_bind in clinical_meshes:
-            scene.add_geometry(cm_tm, node_name=cm_name, geom_name=cm_name)
-            wet_secretion_nodes.append(cm_name)
-            if canonical_morphs_cm and cm_bind is not None:
-                b_ids, b_ws = cm_bind
-                cm_morphs: Dict[str, np.ndarray] = {}
-                for t_name, d_cm in canonical_morphs_cm.items():
-                    d_bind = np.sum(d_cm[b_ids] * b_ws[:, :, None], axis=1)
-                    d_vw = ict.delta_to_viewer_space(d_bind)
-                    if float(np.max(np.abs(d_vw))) > 1e-6:
-                        cm_morphs[t_name] = d_vw
-                if cm_morphs:
-                    morph_targets_by_node[cm_name] = cm_morphs
-
-    cn7_gains = compute_ict_cn7_rig_gains(clinical_params)
-    signs_summary = [
-        {
-            "sign": sg.sign,
-            "severity": sg.severity.value,
-            "laterality": sg.laterality.value if sg.laterality else None,
-        }
-        for sg in (schema.signs or [])
-    ] if apply_clinical_signs else []
-    custom_3d_effects = list(clinical_params.get("custom_3d_effects") or [])
-
-    asset_extras = {
-        "pipeline": "anatomica_v3_ict_phase4",
-        "license": ict.license_name,
-        "canonical_vertices": ict.canonical_vertex_count,
-        "pbr_applied": True,
-        "sss_enabled": bool(sss_enabled),
-        "anatomica_skin": {
-            "normal_scale": float(skin_pbr.normal_scale),
-            "sss_strength": float(skin_pbr.sss_strength if sss_enabled else 0.0),
-            "texture_de00": float(skin_pbr.texture_de00),
-            "face_resolution": int(skin_pbr.face_resolution),
-            "backhead_resolution": int(skin_pbr.backhead_resolution),
-        },
-        "anatomica_character": {
-            "hair_style": eff_hair_style,
-            "hair_color": str(groom["hair_color_key"]),
-            "eyebrow_variant": eff_brow_var,
-            "eye_color": eff_eye_color,
-            "has_shirt": bool(include_shirt),
-        },
-        "anatomica_clinical": {
-            "active_signs": signs_summary,
-            "custom_3d_effects": custom_3d_effects,
-            "unsupported_custom_cues": unsupported_cues,
-            "wet_secretion_nodes": wet_secretion_nodes,
-        },
-        "anatomica_rig": {
-            "target_names": list(canonical_morphs_cm.keys()),
-            **cn7_gains,
-            "has_severity_deltas": False,
-            "signs_summary": signs_summary,
-        },
-    }
-    export_glb_with_extras(
-        trimesh_scene=scene,
-        glb_path=out_glb_path,
-        asset_extras=asset_extras,
-        morph_targets_by_node=morph_targets_by_node if morph_targets_by_node else None,
+    meta["pipeline"] = "anatomica_v3_ict_phase4"
+    export_ict_glb(scene, Path(out_glb_path), meta)
+    char = meta.get("anatomica_character") or {}
+    rig = meta.get("clinical_rig") or {}
+    cn7_keys = (
+        "smile_left_gain",
+        "smile_right_gain",
+        "brow_left_gain",
+        "brow_right_gain",
+        "blink_left_gain",
+        "blink_right_gain",
     )
     return {
         "glb_path": str(out_glb_path),
-        "hair_style": eff_hair_style,
-        "hair_color": str(groom["hair_color_key"]),
-        "eyebrow_variant": eff_brow_var,
-        "eye_color": eff_eye_color,
-        "texture_de00": float(skin_pbr.texture_de00),
-        "normal_scale": float(skin_pbr.normal_scale),
-        "sss_strength": float(skin_pbr.sss_strength),
-        "has_shirt": bool(include_shirt),
-        "clinical_signs": signs_summary,
-        "custom_3d_effects": custom_3d_effects,
-        "unsupported_custom_cues": unsupported_cues,
-        "cn7_rig_gains": cn7_gains,
-        "wet_secretion_nodes": wet_secretion_nodes,
+        "hair_style": str(char.get("hair_style", "none")),
+        "hair_color": str(char.get("hair_color", "dark_espresso")),
+        "eyebrow_variant": str(char.get("eyebrow_variant", "female")),
+        "eye_color": str(char.get("eye_color", "dark_brown")),
+        "texture_de00": float(meta.get("texture_de00", 0.0)),
+        "normal_scale": float(meta.get("normal_scale", 0.0)),
+        "sss_strength": float(meta.get("sss_strength", 0.0)),
+        "has_shirt": bool(char.get("has_shirt", include_shirt)),
+        "clinical_signs": list(rig.get("signs_summary") or []),
+        "custom_3d_effects": list(clinical_params.get("custom_3d_effects") or []),
+        "unsupported_custom_cues": list(meta.get("unsupported_custom_cues") or []),
+        "cn7_rig_gains": {k: float(rig[k]) for k in cn7_keys if k in rig},
+        "wet_secretion_nodes": list(meta.get("wet_secretion_nodes") or []),
     }

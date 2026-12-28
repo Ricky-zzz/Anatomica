@@ -189,12 +189,12 @@ def _generate_strand_textures(
     neutral_rgb = np.stack([luma_detail, luma_detail, luma_detail], axis=-1)
 
     if is_infant_wispy:
-        # Ultra-soft wispy translucent newborn hair alpha (no harsh slick stripes)
+        # Ultra-soft wispy translucent newborn hair alpha hugging the scalp (no harsh slick stripes)
         rng = np.random.default_rng(42)
         u = np.linspace(0.0, 1.0, size, dtype=np.float32)[None, :]
-        wisp_n = _gaussian_blur(rng.standard_normal((size, size)).astype(np.float32), 7.0)
-        strand_wave = 0.5 + 0.5 * np.sin(u * 2.0 * np.pi * 42.0 + 1.4 * wisp_n)
-        alpha_out = np.clip((alpha ** 1.5) * (0.28 + 0.34 * strand_wave), 0.0, 0.38)
+        wisp_n = _gaussian_blur(rng.standard_normal((size, size)).astype(np.float32), 9.0)
+        strand_wave = 0.5 + 0.5 * np.sin(u * 2.0 * np.pi * 28.0 + 2.2 * wisp_n)
+        alpha_out = np.clip((alpha ** 1.7) * (0.14 + 0.18 * strand_wave), 0.0, 0.22)
     elif is_curly:
         # Fill tiny horizontal UV strip border seams so afro curls look lush and seamless
         alpha_fill = _gaussian_blur(alpha, 2.2)
@@ -541,12 +541,11 @@ def _rasterize_backhead_scalp_mask(ict: Dict[str, np.ndarray], size: int = BH_MA
 
 
 def _generate_face_hairline_masks(size: int = FACE_MASK_SIZE) -> None:
-    """Create wispy baby-hair hairline transition masks on 2K M_Face UV using uv_pos_lookup.npz."""
+    """Create organic 2D wispy baby-hair hairline transition masks on 2K M_Face UV (no periodic comb stripes)."""
     with np.load(UV_LOOKUP_PATH, allow_pickle=False) as d:
         xyz_lo = np.asarray(d["xyz"], dtype=np.float32)
         valid_lo = np.asarray(d["skin_valid"], dtype=np.float32)
 
-    # Upsample 1024 -> 2048 cleanly (2x nearest + light blur preserves exact boundaries)
     if xyz_lo.shape[0] != size:
         xyz = np.repeat(np.repeat(xyz_lo, 2, axis=0), 2, axis=1)
         valid = np.repeat(np.repeat(valid_lo, 2, axis=0), 2, axis=1)
@@ -559,40 +558,48 @@ def _generate_face_hairline_masks(size: int = FACE_MASK_SIZE) -> None:
     z = xyz[..., 2]
     abs_x = np.abs(x)
 
-    # Organic wispy directional baby-hair modulation along X (horizontal forehead arc)
-    ang = np.arctan2(abs_x, np.maximum(z - 1.5, 0.5))
-    wisp = (
-        0.50 * np.sin(ang * 190.0)
-        + 0.30 * np.sin(ang * 317.0 + 1.3)
-        + 0.20 * np.sin(ang * 511.0 + 2.7)
-    ).astype(np.float32)
-    wisp_cm = wisp * 0.32
+    # Multi-octave 2D organic noise (eliminates 1D periodic vertical barcode stripes!)
+    rng = np.random.default_rng(202612)
+    n_coarse = _gaussian_blur(rng.standard_normal((size // 8, size // 8)).astype(np.float32), 2.5)
+    n_coarse = np.repeat(np.repeat(n_coarse, 8, axis=0), 8, axis=1)
+    n_med = _gaussian_blur(rng.standard_normal((size // 4, size // 4)).astype(np.float32), 1.8)
+    n_med = np.repeat(np.repeat(n_med, 4, axis=0), 4, axis=1)
+    n_fine = _gaussian_blur(rng.standard_normal((size // 2, size // 2)).astype(np.float32), 1.2)
+    n_fine = np.repeat(np.repeat(n_fine, 2, axis=0), 2, axis=1)
+    n_coarse = _gaussian_blur(n_coarse, 4.0)
+    n_med = _gaussian_blur(n_med, 2.5)
+    n_fine = _gaussian_blur(n_fine, 1.5)
+    wisp_2d = (0.55 * n_coarse + 0.30 * n_med + 0.15 * n_fine).astype(np.float32)
+    wisp_std = max(float(wisp_2d.std()), 1e-4)
+    wisp_cm = np.clip(wisp_2d / wisp_std, -2.5, 2.5) * 0.24
 
     # Keep strictly clear of cheeks & brow zone (cheek_ref sits at Y < 3.0)
     upper_guard = np.clip((y - 4.0) / 1.5, 0.0, 1.0)
 
-    # 1. Full hairline: soft arc starting ~Y=9.8 at center dipping to temples Y=8.0, plus sideburns
+    # 1. Full hairline: soft organic arc starting ~Y=9.8 at center dipping to temples Y=8.0
     full_y_edge = 9.75 - 0.042 * (abs_x ** 2) + wisp_cm
-    full_fh = np.clip((y - full_y_edge) / 1.35, 0.0, 1.0)
-    # Soft upper side-temple blend into M_BackHead seam (|x| > 6.8, y > 5.0)
-    side_temple = np.clip((abs_x - 6.9 + wisp_cm * 0.4) / 1.1, 0.0, 1.0) * np.clip((y - 4.8) / 2.2, 0.0, 1.0) * np.clip((5.8 - z) / 2.5, 0.0, 1.0)
-    # Strictly protect ears (never darken ear skin with hair color)
+    full_fh = np.clip((y - full_y_edge) / 1.55, 0.0, 1.0)
+    side_temple = (
+        np.clip((abs_x - 6.9 + wisp_cm * 0.4) / 1.2, 0.0, 1.0)
+        * np.clip((y - 4.8) / 2.2, 0.0, 1.0)
+        * np.clip((5.8 - z) / 2.5, 0.0, 1.0)
+    )
     not_ear = 1.0 - np.clip((abs_x - 7.5) / 0.8, 0.0, 1.0) * np.clip((5.8 - y) / 1.4, 0.0, 1.0)
     m_full = np.maximum(full_fh, side_temple * 0.82) * upper_guard * not_ear * valid
-    m_full = np.clip(_gaussian_blur(m_full, 5.0), 0.0, 1.0)
+    m_full = np.clip(_gaussian_blur(m_full, 7.0), 0.0, 1.0)
 
     # 2. Receding hairline: fronto-temporal M-shaped recession keeping temples bare
     temple_recess = 1.65 * np.exp(-(((abs_x - 4.2) / 1.65) ** 2))
     rec_y_edge = 10.65 + temple_recess - 0.025 * (abs_x ** 2) + wisp_cm * 1.15
-    rec_fh = np.clip((y - rec_y_edge) / 1.60, 0.0, 1.0)
+    rec_fh = np.clip((y - rec_y_edge) / 1.75, 0.0, 1.0)
     m_rec = np.maximum(rec_fh, side_temple * 0.65) * upper_guard * not_ear * valid
-    m_rec = np.clip(_gaussian_blur(m_rec, 6.0), 0.0, 1.0)
+    m_rec = np.clip(_gaussian_blur(m_rec, 8.0), 0.0, 1.0)
 
-    # 3. Infant wispy hairline: very faint soft downy transition high on crown
-    inf_y_edge = 10.25 - 0.032 * (abs_x ** 2) + wisp_cm * 1.4
-    inf_fh = np.clip((y - inf_y_edge) / 2.1, 0.0, 1.0) * 0.42
+    # 3. Infant wispy hairline: ultra-soft downy transition high on crown
+    inf_y_edge = 10.35 - 0.030 * (abs_x ** 2) + wisp_cm * 1.35
+    inf_fh = np.clip((y - inf_y_edge) / 2.4, 0.0, 1.0) * 0.30
     m_inf = inf_fh * upper_guard * not_ear * valid
-    m_inf = np.clip(_gaussian_blur(m_inf, 8.0), 0.0, 1.0)
+    m_inf = np.clip(_gaussian_blur(m_inf, 10.0), 0.0, 1.0)
 
     _save_png(OUT_MASKS_DIR / "hairline_full_face.png", m_full, mode="L")
     _save_png(OUT_MASKS_DIR / "hairline_receding_face.png", m_rec, mode="L")
@@ -754,9 +761,51 @@ def _process_hair_style(
         if np.any(low_side):
             w_l = np.clip((6.0 - v_fit[low_side, 1]) / 4.0, 0.0, 1.0)
             v_fit[low_side, 1] += w_l * 1.15
-        # Soft snug pull toward crown center
+        # Soft snug pull directly onto the infant cranium (no floating shower cap silhouette)
         crown_c = np.array([0.0, 6.2, 0.6])
-        v_fit = crown_c + (v_fit - crown_c) * np.array([0.97, 0.96, 0.97])
+        v_fit = crown_c + (v_fit - crown_c) * np.array([0.93, 0.93, 0.94])
+
+    # Drop tiny disconnected stray floating hair card islands (< 18 faces) that create ear/neck shards
+    adj: List[List[int]] = [[] for _ in range(len(f_raw))]
+    v_to_f: Dict[Tuple[int, int, int], List[int]] = {}
+    for fi_idx, tri in enumerate(f_raw):
+        for vi in tri:
+            co = v_fit[int(vi)]
+            vk = (int(round(co[0] * 1000)), int(round(co[1] * 1000)), int(round(co[2] * 1000)))
+            v_to_f.setdefault(vk, []).append(fi_idx)
+    parent = list(range(len(f_raw)))
+
+    def _find(x: int) -> int:
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    for flist in v_to_f.values():
+        if len(flist) > 1:
+            r0 = _find(flist[0])
+            for fi_other in flist[1:]:
+                r1 = _find(fi_other)
+                if r0 != r1:
+                    parent[r1] = r0
+    comp_sizes: Dict[int, int] = {}
+    for fi_idx in range(len(f_raw)):
+        r = _find(fi_idx)
+        comp_sizes[r] = comp_sizes.get(r, 0) + 1
+    keep_comp = np.array([comp_sizes[_find(fi_idx)] >= 18 for fi_idx in range(len(f_raw))], dtype=bool)
+    if np.any(~keep_comp) and int(keep_comp.sum()) > 100:
+        f_raw = f_raw[keep_comp]
+        used_v, inv = np.unique(f_raw.ravel(), return_inverse=True)
+        v_fit = v_fit[used_v]
+        uv_raw = uv_raw[used_v]
+        f_raw = inv.reshape(-1, 3).astype(np.int32)
+
+    if style_name == "hair_short":
+        # Tighten lateral ear-side strands slightly inward so no shards hang off ears
+        ear_side = (np.abs(v_fit[:, 0]) > 7.8) & (v_fit[:, 1] < 6.5)
+        if np.any(ear_side):
+            ew = np.clip((np.abs(v_fit[ear_side, 0]) - 7.8) / 2.2, 0.0, 1.0) * np.clip((6.5 - v_fit[ear_side, 1]) / 3.0, 0.0, 1.0)
+            v_fit[ear_side, 0] -= np.sign(v_fit[ear_side, 0]) * ew * 0.65
 
     # Anti-clipping clearance pass against full ICT outer skin
     v_fit = _anti_clipping_clearance(
@@ -873,12 +922,12 @@ def main() -> None:
             obj_name="short01.obj",
             tex_name="short01_diffuse.png",
             subsurf_levels=1,
-            lap_iters=5,
-            lap_lambda=0.42,
-            crown_lift_cm=0.50,
+            lap_iters=7,
+            lap_lambda=0.45,
+            crown_lift_cm=0.34,
             z_shift_cm=0.10,
-            width_mult=1.06,
-            min_clearance_cm=0.24,
+            width_mult=1.03,
+            min_clearance_cm=0.20,
         ),
         dict(
             style_name="hair_curly",
@@ -914,12 +963,12 @@ def main() -> None:
             obj_name="short04.obj",
             tex_name="short04_diffuse.png",
             subsurf_levels=2,
-            lap_iters=6,
+            lap_iters=7,
             lap_lambda=0.48,
-            crown_lift_cm=0.26,
-            z_shift_cm=0.04,
-            width_mult=1.04,
-            min_clearance_cm=0.16,
+            crown_lift_cm=0.06,
+            z_shift_cm=0.02,
+            width_mult=1.00,
+            min_clearance_cm=0.08,
             infant_wispy=True,
         ),
     ]

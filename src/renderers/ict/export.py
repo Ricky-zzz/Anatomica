@@ -197,6 +197,8 @@ def build_ict_scene(
             lash_color_rgb=eff_lash_rgb,
             clinical_params=clinical_params if clinical_active else None,
         )
+        diaph_lvl = float(tints.get("diaphoresis_level", 0.0))
+        spec_int = round(float(np.clip(0.22 + 0.14 * skin_darkness + 0.18 * diaph_lvl, 0.22, 0.52)), 3)
         skin_params_meta = {
             "normal_scale": float(skin_pbr.normal_scale),
             "sss_strength": float(skin_pbr.sss_strength if sss_enabled else 0.0),
@@ -204,6 +206,7 @@ def build_ict_scene(
             "sss_aux_in_ao": True,
             "ao_intensity": float(skin_pbr.ao_intensity),
             "clearcoat": float(skin_pbr.clearcoat_strength),
+            "specular_intensity": spec_int,
         }
         pbr_meta = {
             "pbr_applied": True,
@@ -229,8 +232,8 @@ def build_ict_scene(
     tear_boost_r = float(np.clip(max(ep_r, 0.55 * glassy_lvl), 0.0, 1.0))
     split_lacrimal = abs(tear_boost_l - tear_boost_r) >= 1e-4
 
-    ep_red_l = float(np.clip(0.45 + 0.55 * ep_l, 0.0, 1.0)) if ep_l > 0.0 else 0.0
-    ep_red_r = float(np.clip(0.45 + 0.55 * ep_r, 0.0, 1.0)) if ep_r > 0.0 else 0.0
+    ep_red_l = float(np.clip(0.14 + 0.28 * ep_l, 0.0, 0.45)) if ep_l > 0.0 else 0.0
+    ep_red_r = float(np.clip(0.14 + 0.28 * ep_r, 0.0, 0.45)) if ep_r > 0.0 else 0.0
 
     sclera_tex_l = make_ict_sclera_texture(
         size=512,
@@ -648,71 +651,232 @@ def build_ict_scene(
     return scene, meta
 
 
-def _compact_glb_opaque_textures_jpeg(
+def _encode_pil_for_glb(
+    pil: Image.Image,
+    *,
+    is_normal: bool,
+    max_size: Optional[int],
+    jpeg_quality: int,
+    normal_quality: int,
+) -> Tuple[bytes, str]:
+    """Encode a PIL image once for GLB embedding (JPEG for opaque RGB, fast PNG for alpha)."""
+    has_alpha = pil.mode in ("RGBA", "LA") and pil.getextrema()[-1][0] < 255
+    work = pil
+    if max_size is not None and max(work.size) > max_size:
+        work = work.resize((max_size, max_size), Image.Resampling.BILINEAR)
+
+    buf = io.BytesIO()
+    if has_alpha:
+        work.save(buf, format="PNG", compress_level=5)
+        return buf.getvalue(), "image/png"
+
+    q = normal_quality if is_normal else jpeg_quality
+    work.convert("RGB").save(buf, format="JPEG", quality=int(q), subsampling=0)
+    return buf.getvalue(), "image/jpeg"
+
+
+def _export_ict_glb_fast_jpeg(
+    scene: trimesh.Scene,
     glb_path: Path,
+    asset_extras: Dict[str, Any],
+    morph_targets_by_node: Optional[Dict[str, Dict[str, np.ndarray]]],
+    *,
     jpeg_quality: int = 92,
     normal_quality: int = 95,
 ) -> bytes:
-    """Re-encode opaque RGB PNG textures inside a GLB 2.0 to core glTF `image/jpeg` for fast web loading.
+    """Export scene to GLB 2.0 encoding every unique texture ONCE (no trimesh PNG round-trip).
 
-    Preserves all RGBA alpha-channel textures (sclera aperture, lashes, occlusion, eye_blend,
-    lacrimal fluid, strand hair alpha) losslessly as PNG, and compacts the binary buffer cleanly.
+    Temporarily swaps real PIL images on PBRMaterial slots for unique 2x2 RGB sentinel images
+    so `trimesh` writes the GLB in milliseconds; then encodes each unique real image directly
+    into the binary blob (JPEG for opaque RGB, PNG for RGBA alpha), deduplicates shared images
+    (e.g. sclera/iris L&R), downsamples low-frequency M_Face MR/AO maps to 1024px, and compacts
+    bufferViews in a single pass. Always restores original scene materials in `finally`.
     """
     import pygltflib
+
+    tex_slots = (
+        "baseColorTexture",
+        "normalTexture",
+        "metallicRoughnessTexture",
+        "occlusionTexture",
+        "emissiveTexture",
+    )
+    saved_slots: List[Tuple[Any, str, Image.Image]] = []
+    # Deduplicate by Python object id so identical shared PIL images (e.g. iris, sclera) map once
+    id_to_slot: Dict[int, int] = {}
+    slot_meta: Dict[int, Dict[str, Any]] = {}
+    slot_sentinel: Dict[int, Image.Image] = {}
+
+    def _register_image(im: Image.Image, mat_name: str, attr: str) -> Image.Image:
+        oid = id(im)
+        slot = id_to_slot.get(oid)
+        is_norm = attr == "normalTexture"
+        # Downsample smooth low-frequency M_Face MR/AO maps during GLB packing only
+        downsample_1k = (
+            mat_name == "mat_M_Face"
+            and attr in ("metallicRoughnessTexture", "occlusionTexture")
+            and max(im.size) > 1024
+        )
+        if slot is None:
+            slot = len(id_to_slot)
+            id_to_slot[oid] = slot
+            slot_meta[slot] = {
+                "pil": im,
+                "is_normal": is_norm,
+                "max_size": 1024 if downsample_1k else None,
+            }
+            sig = (slot & 0xFF, (slot >> 8) & 0xFF, 173)
+            # Use RGBA only if original carries meaningful alpha so trimesh keeps alphaMode behavior
+            has_a = im.mode in ("RGBA", "LA") and im.getextrema()[-1][0] < 255
+            if has_a:
+                sent = Image.new("RGBA", (2, 2), (sig[0], sig[1], sig[2], 254))
+            else:
+                sent = Image.new("RGB", (2, 2), sig)
+            slot_sentinel[slot] = sent
+        else:
+            if is_norm:
+                slot_meta[slot]["is_normal"] = True
+            if not downsample_1k:
+                slot_meta[slot]["max_size"] = None
+        return slot_sentinel[slot]
+
+    try:
+        for geom in (getattr(scene, "geometry", None) or {}).values():
+            vis = getattr(geom, "visual", None)
+            mat = getattr(vis, "material", None)
+            if mat is None:
+                continue
+            mat_name = str(getattr(mat, "name", "") or "")
+            for attr in tex_slots:
+                im = getattr(mat, attr, None)
+                if isinstance(im, Image.Image):
+                    saved_slots.append((mat, attr, im))
+                    setattr(mat, attr, _register_image(im, mat_name, attr))
+
+        # Fast GLB export with tiny 2x2 sentinels (avoids trimesh's slow 2K PNG encoding!)
+        export_glb_with_extras(
+            trimesh_scene=scene,
+            glb_path=glb_path,
+            asset_extras=asset_extras,
+            morph_targets_by_node=morph_targets_by_node,
+        )
+    finally:
+        for mat, attr, orig_im in saved_slots:
+            setattr(mat, attr, orig_im)
+
+    if not slot_meta:
+        return glb_path.read_bytes()
 
     gltf = pygltflib.GLTF2.load(str(glb_path))
     if not gltf.images or not gltf.bufferViews:
         return glb_path.read_bytes()
 
-    blob = bytearray(gltf.binary_blob() or b"")
-    normal_img_indices: set[int] = set()
-    for mat in gltf.materials or []:
-        if mat.normalTexture is not None and gltf.textures:
-            tex_idx = mat.normalTexture.index
-            if 0 <= tex_idx < len(gltf.textures) and gltf.textures[tex_idx].source is not None:
-                normal_img_indices.add(int(gltf.textures[tex_idx].source))
-
-    changed = False
-    for img_idx, img_obj in enumerate(gltf.images):
-        if img_obj.bufferView is None or img_obj.mimeType == "image/jpeg":
+    old_blob = bytearray(gltf.binary_blob() or b"")
+    # Pass 1: identify sentinel slot for every image BEFORE mutating any bufferView
+    # (trimesh may share one bufferView across two gltf.images entries!).
+    old_idx_to_slot: Dict[int, Optional[int]] = {}
+    for old_idx, img_obj in enumerate(gltf.images):
+        if img_obj.bufferView is None:
+            old_idx_to_slot[old_idx] = None
             continue
         bv = gltf.bufferViews[img_obj.bufferView]
-        raw = bytes(blob[bv.byteOffset : bv.byteOffset + bv.byteLength])
+        raw = bytes(old_blob[bv.byteOffset : bv.byteOffset + bv.byteLength])
+        slot_id: Optional[int] = None
         try:
-            with Image.open(io.BytesIO(raw)) as pil:
-                has_alpha = pil.mode in ("RGBA", "LA") and pil.getextrema()[-1][0] < 255
-                if has_alpha:
-                    continue
-                q = normal_quality if img_idx in normal_img_indices else jpeg_quality
-                buf = io.BytesIO()
-                pil.convert("RGB").save(buf, format="JPEG", quality=int(q), subsampling=0)
-                jpg_bytes = buf.getvalue()
+            with Image.open(io.BytesIO(raw)) as sent_im:
+                if sent_im.size == (2, 2):
+                    px = sent_im.convert("RGB").getpixel((0, 0))
+                    if px[2] == 173:
+                        cand = int(px[0]) | (int(px[1]) << 8)
+                        if cand in slot_meta:
+                            slot_id = cand
         except Exception:
+            slot_id = None
+        old_idx_to_slot[old_idx] = slot_id
+
+    # Pass 2: encode each unique slot once, deduplicate shared images & bufferViews cleanly
+    slot_to_new_img_idx: Dict[int, int] = {}
+    old_img_to_new_img: Dict[int, int] = {}
+    new_images: List[Any] = []
+    kept_bvs: set[int] = set()
+    removed_bvs: set[int] = set()
+    mutated_bvs: set[int] = set()
+
+    for old_idx, img_obj in enumerate(gltf.images):
+        slot_id = old_idx_to_slot[old_idx]
+        if img_obj.bufferView is None or slot_id is None:
+            if img_obj.bufferView is not None:
+                kept_bvs.add(int(img_obj.bufferView))
+            old_img_to_new_img[old_idx] = len(new_images)
+            new_images.append(img_obj)
             continue
 
-        if len(jpg_bytes) < len(raw):
-            while len(blob) % 4 != 0:
-                blob.append(0)
-            off = len(blob)
-            blob.extend(jpg_bytes)
+        bv_idx = int(img_obj.bufferView)
+        if slot_id in slot_to_new_img_idx:
+            old_img_to_new_img[old_idx] = slot_to_new_img_idx[slot_id]
+            if bv_idx not in kept_bvs:
+                removed_bvs.add(bv_idx)
+            continue
+
+        bv = gltf.bufferViews[bv_idx]
+        if bv_idx not in mutated_bvs:
+            meta_info = slot_meta[slot_id]
+            enc_bytes, mime = _encode_pil_for_glb(
+                meta_info["pil"],
+                is_normal=bool(meta_info["is_normal"]),
+                max_size=meta_info["max_size"],
+                jpeg_quality=jpeg_quality,
+                normal_quality=normal_quality,
+            )
+            while len(old_blob) % 4 != 0:
+                old_blob.append(0)
+            off = len(old_blob)
+            old_blob.extend(enc_bytes)
             bv.byteOffset = off
-            bv.byteLength = len(jpg_bytes)
-            img_obj.mimeType = "image/jpeg"
-            changed = True
+            bv.byteLength = len(enc_bytes)
+            mutated_bvs.add(bv_idx)
+            img_obj.mimeType = mime
+        kept_bvs.add(bv_idx)
+        removed_bvs.discard(bv_idx)
+        new_idx = len(new_images)
+        slot_to_new_img_idx[slot_id] = new_idx
+        old_img_to_new_img[old_idx] = new_idx
+        new_images.append(img_obj)
 
-    if not changed:
-        return glb_path.read_bytes()
+    gltf.images = new_images
+    for tex in gltf.textures or []:
+        if tex.source is not None and int(tex.source) in old_img_to_new_img:
+            tex.source = old_img_to_new_img[int(tex.source)]
 
-    # Compact binary blob so old PNG bytes are dropped cleanly
+    # Compact bufferViews cleanly (drop unreferenced duplicate sentinel bufferViews)
     compacted = bytearray()
-    for bv in gltf.bufferViews:
+    bv_remap: Dict[int, int] = {}
+    new_bvs: List[Any] = []
+    for old_bv_idx, bv in enumerate(gltf.bufferViews):
+        if old_bv_idx in removed_bvs:
+            continue
         while len(compacted) % 4 != 0:
             compacted.append(0)
-        chunk = blob[bv.byteOffset : bv.byteOffset + bv.byteLength]
+        chunk = old_blob[bv.byteOffset : bv.byteOffset + bv.byteLength]
         bv.byteOffset = len(compacted)
         compacted.extend(chunk)
+        bv_remap[old_bv_idx] = len(new_bvs)
+        new_bvs.append(bv)
     while len(compacted) % 4 != 0:
         compacted.append(0)
+
+    gltf.bufferViews = new_bvs
+    for img_obj in gltf.images:
+        if img_obj.bufferView is not None and int(img_obj.bufferView) in bv_remap:
+            img_obj.bufferView = bv_remap[int(img_obj.bufferView)]
+    for acc in gltf.accessors or []:
+        if acc.bufferView is not None and int(acc.bufferView) in bv_remap:
+            acc.bufferView = bv_remap[int(acc.bufferView)]
+        if acc.sparse is not None:
+            if acc.sparse.indices is not None and acc.sparse.indices.bufferView in bv_remap:
+                acc.sparse.indices.bufferView = bv_remap[int(acc.sparse.indices.bufferView)]
+            if acc.sparse.values is not None and acc.sparse.values.bufferView in bv_remap:
+                acc.sparse.values.bufferView = bv_remap[int(acc.sparse.values.bufferView)]
 
     if gltf.buffers:
         gltf.buffers[0].byteLength = len(compacted)
@@ -746,12 +910,17 @@ def export_ict_glb(
     if rig_profile is not None:
         asset_extras["anatomica_rig"] = rig_profile
 
-    raw_bytes = export_glb_with_extras(
+    if compact_jpeg:
+        return _export_ict_glb_fast_jpeg(
+            scene=scene,
+            glb_path=glb_path,
+            asset_extras=asset_extras,
+            morph_targets_by_node=morph_targets_by_node,
+        )
+
+    return export_glb_with_extras(
         trimesh_scene=scene,
         glb_path=glb_path,
         asset_extras=asset_extras,
         morph_targets_by_node=morph_targets_by_node,
     )
-    if compact_jpeg:
-        return _compact_glb_opaque_textures_jpeg(glb_path)
-    return raw_bytes

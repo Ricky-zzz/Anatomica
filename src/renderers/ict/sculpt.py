@@ -891,6 +891,9 @@ def evaluate_demographic_shape(
     for d_map in (ped_expr, ger_expr):
         for k, val in d_map.items():
             expr_offsets[k] = expr_offsets.get(k, 0.0) + float(val)
+    # Gently seal resting lips so neutral faces don't show a thin white sliver of upper incisors
+    if "mouthClose" not in expr_offsets and "jawOpen" not in expr_offsets and "mouthClose" in model.expression_index:
+        expr_offsets["mouthClose"] = 0.07
     if expr_offsets:
         verts_cm = (verts_cm + model.combine_expression_deltas(expr_offsets)).astype(np.float32)
 

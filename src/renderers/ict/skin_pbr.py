@@ -46,7 +46,7 @@ from src.schema.trait_schema import TraitSchema
 
 ICT_SKIN_ASSETS_DIR = BASE_DIR / "assets" / "ict" / "skin"
 ICT_SKIN_CACHE_ROOT = settings.results_dir / "cache" / "ict_textures"
-ICT_COMPOSITOR_VERSION = "v3.2"
+ICT_COMPOSITOR_VERSION = "v3.3"
 
 ICT_FACE_MASK_KEYS: Tuple[str, ...] = (
     "skin_valid",
@@ -319,9 +319,13 @@ def _compute_cache_key(
             payload["ll_rgb"] = [int(c) for c in lash_color_rgb]
     # Only include Phase 5 clinical keys when active so Phase 3 & 4 cache keys remain byte-identical
     if has_active_clinical_effects(clinical_params):
-        payload["clin_v"] = 3
+        payload["clin_v"] = 4
         tints = (clinical_params or {}).get("material_tints") or {}
         payload["tints"] = {k: round(float(v), 4) for k, v in sorted(tints.items()) if abs(float(v)) > 1e-6}
+        b_weights = (clinical_params or {}).get("blendshape_weights") or {}
+        edema_ck = float(b_weights.get("periorbital_edema", 0.0))
+        if edema_ck > 1e-6:
+            payload["edema"] = round(edema_ck, 4)
         effects = (clinical_params or {}).get("custom_3d_effects") or []
         if effects:
             payload["custom"] = effects
@@ -337,15 +341,16 @@ def _sss_params_for_tone_and_age(
     darkness = float(np.clip((76.0 - target_lab_L) / 56.0, 0.0, 1.0))
     youth = float(np.clip((40.0 - eff_age_years) / 30.0, 0.0, 1.0))
 
-    # Deeper melanin absorbs more scatter; keep Monk 7-10 rich without shifting overly orange-red
+    # Deeper melanin needs subtle specular sheen to separate facial contours (cheekbones, nose, jaw)
+    # without altering diffuse Monk CIELAB calibration.
     sss_strength = round(float(0.54 - 0.18 * darkness + 0.05 * youth), 4)
     sss_tint = (
         round(float(1.0), 4),
         round(float(0.36 + 0.06 * darkness), 4),
         round(float(0.24 + 0.05 * darkness), 4),
     )
-    # Very subtle dermal oil micro-lobe (prevents wet plastic/latex glare on Monk 1-10)
-    clearcoat = round(float(0.036 - 0.012 * darkness + 0.010 * youth - 0.008 * max(0.0, (eff_age_years - 55.0) / 30.0)), 4)
+    ger_t = max(0.0, (eff_age_years - 55.0) / 30.0)
+    clearcoat = round(float(0.040 + 0.045 * darkness + 0.010 * youth - 0.008 * ger_t), 4)
     ao_intensity = 0.24
     return sss_strength, sss_tint, clearcoat, ao_intensity
 
@@ -549,34 +554,32 @@ def compose_ict_skin_pbr(
     )
     entry_dir = cache_dir / cache_key
     meta_file = entry_dir / "meta.json"
-    png_names = (
-        "face_albedo.png",
-        "face_normal.png",
-        "face_mr.png",
-        "face_ao_sss.png",
-        "bh_albedo.png",
-        "bh_normal.png",
-        "bh_mr.png",
-        "bh_ao_sss.png",
+    cache_npz = entry_dir / "cache.npz"
+    arr_names = (
+        "face_albedo",
+        "face_normal",
+        "face_mr",
+        "face_ao_sss",
+        "bh_albedo",
+        "bh_normal",
+        "bh_mr",
+        "bh_ao_sss",
     )
 
     t0 = time.perf_counter()
-    if use_cache and meta_file.exists() and all((entry_dir / fn).exists() for fn in png_names):
+    if use_cache and meta_file.exists() and cache_npz.exists():
         meta = json.loads(meta_file.read_text(encoding="utf-8"))
-        imgs = {}
-        for fn in png_names:
-            im = Image.open(entry_dir / fn).convert("RGB")
-            im.load()
-            imgs[fn] = im
+        with np.load(cache_npz, allow_pickle=False) as cached:
+            imgs = {k: Image.fromarray(cached[k], mode="RGB") for k in arr_names}
         return ICTSkinPBRResult(
-            face_albedo=imgs["face_albedo.png"],
-            face_normal=imgs["face_normal.png"],
-            face_metallic_roughness=imgs["face_mr.png"],
-            face_ao_sss=imgs["face_ao_sss.png"],
-            backhead_albedo=imgs["bh_albedo.png"],
-            backhead_normal=imgs["bh_normal.png"],
-            backhead_metallic_roughness=imgs["bh_mr.png"],
-            backhead_ao_sss=imgs["bh_ao_sss.png"],
+            face_albedo=imgs["face_albedo"],
+            face_normal=imgs["face_normal"],
+            face_metallic_roughness=imgs["face_mr"],
+            face_ao_sss=imgs["face_ao_sss"],
+            backhead_albedo=imgs["bh_albedo"],
+            backhead_normal=imgs["bh_normal"],
+            backhead_metallic_roughness=imgs["bh_mr"],
+            backhead_ao_sss=imgs["bh_ao_sss"],
             normal_scale=float(meta["normal_scale"]),
             sss_strength=float(meta["sss_strength"]),
             sss_tint_rgb=tuple(float(x) for x in meta["sss_tint_rgb"]),
@@ -621,36 +624,80 @@ def compose_ict_skin_pbr(
     face_albedo = np.clip(
         target_rgb01[None, None, :] + face_chroma * (chroma_scale * nose_atten[..., None]), 0.0, 1.0
     ).astype(np.float32)
+    # Keep very fair tones (Monk 1-2, L* > 86) warm and human outside cheek_ref so they don't blow out chalk-white
+    if float(target_lab[0]) > 86.0:
+        fair_t = float(np.clip((float(target_lab[0]) - 86.0) / 9.0, 0.0, 1.0))
+        blush_zone = np.clip(0.55 * fm["cheeks"] + 0.72 * fm["ears"] + 0.45 * fm["nose"], 0.0, 1.0) * (1.0 - fm["cheek_ref"])
+        fair_warm = np.array([0.022, -0.016, -0.022], dtype=np.float32)
+        face_albedo = np.clip(face_albedo + (blush_zone * fair_t)[..., None] * fair_warm, 0.0, 1.0)
     bh_albedo = np.clip(
         target_rgb01[None, None, :] + assets["chroma_bh"] * (chroma_scale * 0.85), 0.0, 1.0
     ).astype(np.float32)
 
-    # 3. Exact 2-pass CIELAB Monk 1-10 calibration lock (both M_Face & M_BackHead outer skin)
-    lab_f1 = srgb_to_lab(face_albedo)
-    shift1 = target_lab - lab_f1[cheek_ref_bool].mean(axis=0)
-    lab_f1[skin_bool] += shift1
-    lab_f1[..., 0] = np.clip(lab_f1[..., 0], 1.0, 99.0)
-    face_albedo = lab_to_srgb(lab_f1)
+    # 3. Exact 2-step CIELAB Monk 1-10 calibration solved on cheek_ref (~15k px),
+    #    then applied in ONE single full-frame Lab round-trip (folded with jaundice/pallor).
+    cheek_lab_1 = srgb_to_lab(face_albedo[cheek_ref_bool])
+    shift1 = target_lab - cheek_lab_1.mean(axis=0)
+    cheek_lab_1_shifted = cheek_lab_1 + shift1
+    cheek_lab_1_shifted[..., 0] = np.clip(cheek_lab_1_shifted[..., 0], 1.0, 99.0)
+    cheek_rgb_pass1 = lab_to_srgb(cheek_lab_1_shifted)
+    cheek_lab_2 = srgb_to_lab(cheek_rgb_pass1)
+    shift2 = target_lab - cheek_lab_2.mean(axis=0)
+    shift_total = shift1 + shift2
 
-    lab_bh1 = srgb_to_lab(bh_albedo)
-    lab_bh1[bh_outer_bool] += shift1
-    lab_bh1[..., 0] = np.clip(lab_bh1[..., 0], 1.0, 99.0)
-    bh_albedo = lab_to_srgb(lab_bh1)
+    # 3b. Phase 5 clinical chromatic signs read before single Lab->sRGB pass
+    active_clinical = has_active_clinical_effects(clinical_params)
+    tints = ((clinical_params or {}).get("material_tints") or {}) if active_clinical else {}
+    b_weights = ((clinical_params or {}).get("blendshape_weights") or {}) if active_clinical else {}
+    custom_effects = list(((clinical_params or {}).get("custom_3d_effects") or [])) if active_clinical else []
+    jaund_skin = float(tints.get("skin_tint_yellow", 0.0))
+    pallor = float(tints.get("lips_pallor_level", 0.0))
+    cyanosis = float(tints.get("lips_cyanosis_level", 0.0))
+    flush = float(tints.get("cheeks_flush_red", 0.0))
+    diaph = float(tints.get("diaphoresis_level", 0.0))
+    rhino = float(tints.get("rhinorrhea_level", 0.0))
+    ep_l = float(tints.get("epiphora_left", 0.0))
+    ep_r = float(tints.get("epiphora_right", 0.0))
+    edema_w = float(b_weights.get("periorbital_edema", 0.0))
 
-    # Pass 2: remove sRGB gamut/rounding residual so quantized cheek_ref hits ΔE00 < 0.25
-    lab_f2 = srgb_to_lab(face_albedo)
-    shift2 = target_lab - lab_f2[cheek_ref_bool].mean(axis=0)
-    lab_f2[skin_bool] += shift2
-    lab_f2[..., 0] = np.clip(lab_f2[..., 0], 1.0, 99.0)
-    face_albedo = lab_to_srgb(lab_f2)
+    # Single full-frame Lab pass for M_Face
+    lab_f = srgb_to_lab(face_albedo)
+    lab_f[skin_bool] += shift_total
+    lab_f[..., 0] = np.clip(lab_f[..., 0], 1.0, 99.0)
 
-    lab_bh2 = srgb_to_lab(bh_albedo)
-    lab_bh2[bh_outer_bool] += shift2
-    lab_bh2[..., 0] = np.clip(lab_bh2[..., 0], 1.0, 99.0)
-    bh_albedo = lab_to_srgb(lab_bh2)
+    # Measure healthy quantized cheek_ref CIELAB ΔE00 directly from the locked slice
+    healthy_cheek_rgb = lab_to_srgb(lab_f[cheek_ref_bool])
+    healthy_cheek_lab_q = srgb_to_lab(
+        np.clip(np.round(healthy_cheek_rgb * 255.0), 0, 255).astype(np.float32) / 255.0
+    ).mean(axis=0)
+    de00_q = float(ciede2000(target_lab, healthy_cheek_lab_q))
+
+    # Fold jaundice/pallor directly into lab_f before the single lab_to_srgb conversion
+    if jaund_skin > 0.0:
+        lab_f[skin_bool, 2] += (18.0 + 6.0 * darkness) * jaund_skin
+        lab_f[skin_bool, 1] -= 2.5 * jaund_skin
+        lab_f[skin_bool, 0] = np.clip(lab_f[skin_bool, 0] + 1.5 * (1.0 - darkness) * jaund_skin, 1.0, 99.0)
+    if pallor > 0.0:
+        lab_f[skin_bool, 1] -= 4.5 * pallor
+        lab_f[skin_bool, 2] -= 2.0 * pallor
+        lab_f[skin_bool, 0] = np.clip(lab_f[skin_bool, 0] + 3.0 * pallor, 1.0, 99.0)
+    face_albedo = lab_to_srgb(lab_f)
+
+    # Single full-frame Lab pass for M_BackHead (seam alignment computed on healthy pre-clinical tone)
+    lab_bh = srgb_to_lab(bh_albedo)
+    lab_bh[bh_outer_bool] += shift_total
+    lab_bh[..., 0] = np.clip(lab_bh[..., 0], 1.0, 99.0)
+    if jaund_skin > 0.0:
+        lab_bh[bh_outer_bool, 2] += (18.0 + 6.0 * darkness) * jaund_skin
+        lab_bh[bh_outer_bool, 1] -= 2.5 * jaund_skin
+        lab_bh[bh_outer_bool, 0] = np.clip(lab_bh[bh_outer_bool, 0] + 1.5 * (1.0 - darkness) * jaund_skin, 1.0, 99.0)
+    if pallor > 0.0:
+        lab_bh[bh_outer_bool, 1] -= 4.5 * pallor
+        lab_bh[bh_outer_bool, 2] -= 2.0 * pallor
+        lab_bh[bh_outer_bool, 0] = np.clip(lab_bh[bh_outer_bool, 0] + 3.0 * pallor, 1.0, 99.0)
+    bh_albedo = lab_to_srgb(lab_bh)
 
     # Align outer M_BackHead mean seamlessly to M_Face seam-neutral base
-    # (M_Face seam_fade==0 pixels equal target_rgb01 + zero-mean residual)
     seam_bool = (fm["seam_fade"] < 0.12) & skin_bool
     if np.any(seam_bool) and np.any(bh_outer_bool):
         face_seam_mean = face_albedo[seam_bool].mean(axis=0)
@@ -661,47 +708,6 @@ def compose_ict_skin_pbr(
     bh_cavity = np.array([16.0 / 255.0, 6.0 / 255.0, 8.0 / 255.0], dtype=np.float32)
     bh_albedo = bh_albedo * (1.0 - bh_inner[..., None]) + bh_cavity[None, None, :] * bh_inner[..., None]
 
-    # Measure healthy quantized cheek_ref CIELAB ΔE00 immediately after Monk calibration lock
-    # (clinical signs applied below intentionally shift complexion color when active)
-    healthy_cheek_lab_q = srgb_to_lab(
-        np.clip(np.round(face_albedo[cheek_ref_bool] * 255.0), 0, 255).astype(np.float32) / 255.0
-    ).mean(axis=0)
-    de00_q = float(ciede2000(target_lab, healthy_cheek_lab_q))
-
-    # 3b. Phase 5 clinical chromatic signs (applied strictly AFTER CIELAB Monk lock)
-    active_clinical = has_active_clinical_effects(clinical_params)
-    tints = ((clinical_params or {}).get("material_tints") or {}) if active_clinical else {}
-    custom_effects = list(((clinical_params or {}).get("custom_3d_effects") or [])) if active_clinical else []
-    jaund_skin = float(tints.get("skin_tint_yellow", 0.0))
-    pallor = float(tints.get("lips_pallor_level", 0.0))
-    cyanosis = float(tints.get("lips_cyanosis_level", 0.0))
-    flush = float(tints.get("cheeks_flush_red", 0.0))
-    diaph = float(tints.get("diaphoresis_level", 0.0))
-    rhino = float(tints.get("rhinorrhea_level", 0.0))
-    ep_l = float(tints.get("epiphora_left", 0.0))
-    ep_r = float(tints.get("epiphora_right", 0.0))
-
-    if jaund_skin > 0.0 or pallor > 0.0:
-        lab_fc = srgb_to_lab(face_albedo)
-        lab_bhc = srgb_to_lab(bh_albedo)
-        if jaund_skin > 0.0:
-            lab_fc[skin_bool, 2] += (18.0 + 6.0 * darkness) * jaund_skin
-            lab_fc[skin_bool, 1] -= 2.5 * jaund_skin
-            lab_fc[skin_bool, 0] = np.clip(lab_fc[skin_bool, 0] + 1.5 * (1.0 - darkness) * jaund_skin, 1.0, 99.0)
-            lab_bhc[bh_outer_bool, 2] += (18.0 + 6.0 * darkness) * jaund_skin
-            lab_bhc[bh_outer_bool, 1] -= 2.5 * jaund_skin
-            lab_bhc[bh_outer_bool, 0] = np.clip(lab_bhc[bh_outer_bool, 0] + 1.5 * (1.0 - darkness) * jaund_skin, 1.0, 99.0)
-        if pallor > 0.0:
-            lab_fc[skin_bool, 1] -= 4.5 * pallor
-            lab_fc[skin_bool, 2] -= 2.0 * pallor
-            lab_fc[skin_bool, 0] = np.clip(lab_fc[skin_bool, 0] + 3.0 * pallor, 1.0, 99.0)
-            lab_bhc[bh_outer_bool, 1] -= 4.5 * pallor
-            lab_bhc[bh_outer_bool, 2] -= 2.0 * pallor
-            lab_bhc[bh_outer_bool, 0] = np.clip(lab_bhc[bh_outer_bool, 0] + 3.0 * pallor, 1.0, 99.0)
-        face_albedo = lab_to_srgb(lab_fc)
-        bh_albedo = lab_to_srgb(lab_bhc)
-        bh_albedo = bh_albedo * (1.0 - bh_inner[..., None]) + bh_cavity[None, None, :] * bh_inner[..., None]
-
     if flush > 0.0:
         flush_zone = np.clip(fm["cheeks"] * 1.0 + fm["forehead"] * 0.28 + fm["nose"] * 0.24, 0.0, 1.0)
         fa = (flush_zone * min(0.46 * flush, 0.58))[..., None]
@@ -710,29 +716,52 @@ def compose_ict_skin_pbr(
         )
         face_albedo = (1.0 - fa) * face_albedo + fa * flush_col
 
-    # 4. Monk-adaptive natural bare-lip vermilion (strictly outside cheek_ref) + pallor/cyanosis
+    # 4. Monk-adaptive natural multi-tone bare lips (inner-to-outer gradient, preserves micro-chroma)
     lip_m = fm["lips"]
-    natural_lip = (1.0 - darkness) * np.array([0.64, 0.37, 0.36], dtype=np.float32) + darkness * np.array(
-        [0.29, 0.16, 0.17], dtype=np.float32
+    face_xyz_all = assets["face_xyz"]
+    ly_all = face_xyz_all[..., 1]
+    lx_all = face_xyz_all[..., 0]
+    lip_bool_m = lip_m > 0.35
+    lip_y_mid = float(np.median(ly_all[lip_bool_m])) if np.any(lip_bool_m) else -3.0
+    # Richer rosy tone near inner lip seam & Cupid's bow, tapering smoothly at outer vermilion border
+    lip_inner = np.exp(-(((ly_all - lip_y_mid) / 0.58) ** 2))
+    lip_center_x = np.exp(-((lx_all / 2.2) ** 2))
+    natural_lip = (1.0 - darkness) * np.array([0.68, 0.35, 0.35], dtype=np.float32) + darkness * np.array(
+        [0.32, 0.16, 0.18], dtype=np.float32
     )
     is_youth = eff_age < 13.0 or schema.age.value in ("infant", "child")
-    base_lip = 0.30 if is_youth else (0.44 if schema.sex.value == "female" else 0.33)
-    lip_strength = float(np.clip(base_lip - 0.07 * min(eff_ger, 1.0), 0.24, 0.46))
-    lip_col = (1.0 - lip_strength) * target_rgb01 + lip_strength * natural_lip
+    base_lip = 0.28 if is_youth else (0.44 if schema.sex.value == "female" else 0.33)
+    lip_strength = float(np.clip(base_lip - 0.06 * min(eff_ger, 1.0), 0.22, 0.46))
+    lip_base_rgb = (1.0 - lip_strength) * target_rgb01 + lip_strength * natural_lip
+    # Preserve organic chromophore variation + subtle inner-lip rosy depth gradient
+    lip_tex = np.clip(
+        lip_base_rgb[None, None, :]
+        + face_chroma * (0.42 * chroma_scale)
+        - (0.045 * (1.0 - lip_inner))[..., None] * np.array([-0.08, 0.04, 0.04], dtype=np.float32)
+        + (0.045 * lip_inner * (0.65 + 0.35 * lip_center_x))[..., None] * np.array([0.05, -0.05, -0.04], dtype=np.float32),
+        0.0,
+        1.0,
+    ).astype(np.float32)
     if pallor > 0.0:
         pa = min(0.78 * pallor, 0.86)
-        lip_col = (1.0 - pa) * lip_col + pa * (0.72 * target_rgb01 + 0.28 * np.array([0.88, 0.82, 0.80], dtype=np.float32))
+        pale_lip = 0.72 * target_rgb01 + 0.28 * np.array([0.88, 0.82, 0.80], dtype=np.float32)
+        lip_tex = (1.0 - pa) * lip_tex + pa * pale_lip[None, None, :]
     if cyanosis > 0.0:
-        ca = min(0.68 * cyanosis, 0.76)
-        cya_lip = (1.0 - 0.30 * darkness) * np.array([0.24, 0.27, 0.52], dtype=np.float32) + (0.30 * darkness) * np.array(
-            [0.14, 0.15, 0.34], dtype=np.float32
+        # Dusky slate-blue/gray-violet concentrated at inner wet lip line & commissures (no sharp lipstick border!)
+        commissure = np.exp(-(((np.abs(lx_all) - 2.35) / 0.85) ** 2 + ((ly_all - lip_y_mid) / 0.65) ** 2))
+        cya_lip_mask = np.clip(0.32 + 0.68 * lip_inner + 0.25 * commissure, 0.0, 1.0)
+        ca = (cya_lip_mask * min(0.64 * cyanosis, 0.72))[..., None]
+        cya_lip = (1.0 - 0.30 * darkness) * np.array([0.26, 0.29, 0.46], dtype=np.float32) + (0.30 * darkness) * np.array(
+            [0.13, 0.14, 0.27], dtype=np.float32
         )
-        lip_col = (1.0 - ca) * lip_col + ca * cya_lip
-        peri_a = (fm["perioral"] * min(0.28 * cyanosis, 0.38))[..., None]
-        face_albedo = (1.0 - peri_a) * face_albedo + peri_a * cya_lip
-    vb = fm["vermilion_border"] * 0.04
-    face_albedo = face_albedo * (1.0 - lip_m[..., None]) + lip_col[None, None, :] * lip_m[..., None]
-    face_albedo = np.clip(face_albedo * (1.0 - vb[..., None] * 0.28), 0.0, 1.0)
+        lip_tex = (1.0 - ca) * lip_tex + ca * cya_lip[None, None, :]
+        peri_a = (fm["perioral"] * min(0.30 * cyanosis, 0.40))[..., None]
+        face_albedo = (1.0 - peri_a) * face_albedo + peri_a * cya_lip[None, None, :]
+    # Subtle soft feathered blend at lip outer rim (prevents blotchy hard edge on male/fair tones)
+    lip_blend = np.clip(lip_m ** 1.15, 0.0, 1.0)
+    vb = fm["vermilion_border"] * 0.035
+    face_albedo = face_albedo * (1.0 - lip_blend[..., None]) + lip_tex * lip_blend[..., None]
+    face_albedo = np.clip(face_albedo * (1.0 - vb[..., None] * 0.22), 0.0, 1.0)
 
     # 5. Age-gated normal composition (zero coarse pores/wrinkles on infant/child/teen)
     normal_scale = skin_normal_scale_for_age(eff_age, schema.age.value)
@@ -818,16 +847,45 @@ def compose_ict_skin_pbr(
 
         if diaph > 0.0:
             wet_d = np.clip(
-                (fm["forehead"] * 0.96 + fm["t_zone"] * 0.68 + fm["nose"] * 0.55) * min(diaph, 1.0), 0.0, 1.0
+                (fm["forehead"] * 1.00 + fm["t_zone"] * 0.76 + fm["nose"] * 0.65 + fm["cheeks"] * 0.28) * min(diaph, 1.0),
+                0.0,
+                1.0,
             )
-            face_rough = face_rough * (1.0 - wet_d * 0.84) + 0.10 * (wet_d * 0.84)
+            face_rough = face_rough * (1.0 - wet_d * 0.86) + 0.08 * (wet_d * 0.86)
             # Subtle procedural forehead sweat micro-bead normal dimples
             b1 = np.clip(np.sin(X_cm * 5.8 + np.cos(Y_cm * 4.4)) * np.cos(Y_cm * 6.2 + np.sin(X_cm * 3.7)) - 0.68, 0.0, 1.0)
             b2 = np.clip(np.sin(X_cm * 10.5 - 1.1) * np.sin(Y_cm * 9.8 + 0.7) - 0.74, 0.0, 1.0)
             sweat_h = (b1 * 1.0 + b2 * 0.65) * fm["forehead"] * min(diaph, 1.0)
             sw_n = _height_field_to_normal(sweat_h, strength=4.6 * clin_n_boost)
             face_n = _blend_normals_whiteout(face_n, sw_n, weight=min(0.95 * diaph, 1.15))
-            clearcoat_strength = round(min(clearcoat_strength + 0.28 * min(diaph, 1.0), 0.48), 4)
+            clearcoat_strength = round(min(clearcoat_strength + 0.34 * min(diaph, 1.0), 0.56), 4)
+
+        if edema_w > 0.0:
+            ew = float(np.clip(edema_w, 0.0, 1.25))
+            front_ed = (Z_cm > 8.4) & skin_bool
+            ax_ed = np.abs(X_cm)
+            # Smooth anatomically curved orbital envelope centered under eye (~|X|=3.1 cm)
+            horiz_ed = np.exp(-(((ax_ed - 3.10) / 1.48) ** 2))
+            y_bag_low = 2.42 + 0.085 * ((ax_ed - 3.10) ** 2)
+            y_bag_up = 4.30 - 0.065 * ((ax_ed - 3.10) ** 2)
+            y_cres = 1.78 + 0.135 * ((ax_ed - 3.10) ** 2)
+            bag_low = np.exp(-(((Y_cm - y_bag_low) / 0.56) ** 2)) * horiz_ed * front_ed.astype(np.float32)
+            bag_up = np.exp(-(((Y_cm - y_bag_up) / 0.44) ** 2)) * horiz_ed * front_ed.astype(np.float32)
+            bag_all = np.clip(bag_low + 0.72 * bag_up, 0.0, 1.0)
+            # Curved infraorbital crescent shadow directly beneath the swollen lower lid bag
+            crescent = np.exp(-(((Y_cm - y_cres) / 0.36) ** 2)) * horiz_ed * front_ed.astype(np.float32)
+            ed_tint = (1.0 - 0.42 * darkness) * np.array([0.74, 0.54, 0.58], dtype=np.float32) + (0.42 * darkness) * np.array(
+                [0.34, 0.24, 0.28], dtype=np.float32
+            )
+            ed_a = (bag_all * min(0.28 * ew, 0.34))[..., None]
+            face_albedo = (1.0 - ed_a) * face_albedo + ed_a * ed_tint
+            sh_a = np.clip(crescent * min(0.28 * ew, 0.34), 0.0, 0.36)[..., None]
+            face_albedo = np.clip(face_albedo * (1.0 - sh_a), 0.0, 1.0)
+            ao_face_eff = np.clip(ao_face_eff * (1.0 - sh_a[..., 0] * 0.45), 0.22, 1.0)
+            # Taut smooth edematous sheen over puffy lids
+            face_rough = face_rough * (1.0 - bag_all * min(0.45 * ew, 0.50)) + 0.36 * (bag_all * min(0.45 * ew, 0.50))
+            ed_n = _height_field_to_normal(bag_low * 0.9 - crescent * 0.45, strength=3.2 * clin_n_boost)
+            face_n = _blend_normals_whiteout(face_n, ed_n, weight=min(0.85 * ew, 1.0))
 
         ep_max = max(ep_l, ep_r)
         if ep_max > 0.0:
@@ -848,7 +906,7 @@ def compose_ict_skin_pbr(
                 upper_rim = 0.72 * np.exp(-(((Y_cm - 4.05) / 0.36) ** 2)) * horiz_lid * front_eye.astype(np.float32)
                 medial_blush = 0.65 * np.exp(-(((ax - 1.85) / 0.65) ** 2 + ((Y_cm - 3.15) / 0.65) ** 2)) * front_eye.astype(np.float32)
                 lid_irr = np.clip(lower_rim + upper_rim + medial_blush, 0.0, 1.0)
-                ea = (lid_irr * min(0.42 * eff_ep, 0.48))[..., None]
+                ea = (lid_irr * min(0.24 * eff_ep, 0.30))[..., None]
                 lid_pink = (1.0 - 0.35 * darkness) * np.array([0.84, 0.34, 0.36], dtype=np.float32) + (0.35 * darkness) * np.array(
                     [0.46, 0.16, 0.16], dtype=np.float32
                 )
@@ -904,7 +962,7 @@ def compose_ict_skin_pbr(
                 * fm["skin_valid"]
             )
             rim_zone = np.clip(alar_zone + tip_zone + phil_irr, 0.0, 1.0)
-            ra = (rim_zone * min(0.50 * eff_rhino, 0.56))[..., None]
+            ra = (rim_zone * min(0.32 * eff_rhino, 0.38))[..., None]
             rhino_red = (1.0 - 0.35 * darkness) * np.array([0.84, 0.30, 0.30], dtype=np.float32) + (0.35 * darkness) * np.array(
                 [0.46, 0.14, 0.14], dtype=np.float32
             )
@@ -1038,14 +1096,17 @@ def compose_ict_skin_pbr(
 
     if use_cache:
         entry_dir.mkdir(parents=True, exist_ok=True)
-        face_albedo_im.save(entry_dir / "face_albedo.png", compress_level=1)
-        face_normal_im.save(entry_dir / "face_normal.png", compress_level=1)
-        face_mr_im.save(entry_dir / "face_mr.png", compress_level=1)
-        face_ao_sss_im.save(entry_dir / "face_ao_sss.png", compress_level=1)
-        bh_albedo_im.save(entry_dir / "bh_albedo.png", compress_level=1)
-        bh_normal_im.save(entry_dir / "bh_normal.png", compress_level=1)
-        bh_mr_im.save(entry_dir / "bh_mr.png", compress_level=1)
-        bh_ao_sss_im.save(entry_dir / "bh_ao_sss.png", compress_level=1)
+        np.savez(
+            cache_npz,
+            face_albedo=face_albedo_u8,
+            face_normal=face_norm_u8,
+            face_mr=face_mr_u8,
+            face_ao_sss=face_ao_sss_u8,
+            bh_albedo=bh_albedo_u8,
+            bh_normal=bh_norm_u8,
+            bh_mr=bh_mr_u8,
+            bh_ao_sss=bh_ao_sss_u8,
+        )
         meta_file.write_text(json.dumps(meta_out, indent=2), encoding="utf-8")
 
     return ICTSkinPBRResult(

@@ -188,10 +188,10 @@ def infer_hair_appearance(
         brow_shadow_strength = 0.34
         lashline_strength = 0.48
     elif is_infant:
-        brow_rgb = (82, 64, 50)
-        lash_rgb = (38, 28, 24)
-        brow_shadow_strength = 0.28
-        lashline_strength = 0.48
+        brow_rgb = (138, 114, 96)
+        lash_rgb = (48, 36, 30)
+        brow_shadow_strength = 0.14
+        lashline_strength = 0.34
     elif is_child:
         brow_rgb = tuple(max(14, int(c * 0.78)) for c in hair_rgb)
         lash_rgb = (20, 15, 14)

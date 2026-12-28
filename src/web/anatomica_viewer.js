@@ -269,6 +269,8 @@ function createMaterialForTag(tag, obj) {
         const nScale = typeof skinParams.normal_scale === 'number' ? skinParams.normal_scale : 0.24;
         const aoInt = typeof skinParams.ao_intensity === 'number' ? skinParams.ao_intensity : 0.28;
         const ccVal = typeof skinParams.clearcoat === 'number' ? skinParams.clearcoat : 0.14;
+        const ccRough = ccVal > 0.18 ? Math.max(0.14, 0.50 - (ccVal - 0.14) * 1.1) : 0.50;
+        const specInt = typeof skinParams.specular_intensity === 'number' ? skinParams.specular_intensity : 0.22;
         const mat = new THREE.MeshPhysicalMaterial({
           color: baseColor,
           map: origMat.map || null,
@@ -280,13 +282,13 @@ function createMaterialForTag(tag, obj) {
           roughness: origMat.roughnessMap ? 1.0 : 0.70,
           metalness: 0.0,
           clearcoat: ccVal,
-          clearcoatRoughness: 0.50,
+          clearcoatRoughness: ccRough,
           clearcoatRoughnessMap: origMat.roughnessMap || null,
           sheen: 0.12,
           sheenRoughness: 0.86,
           sheenColor: new THREE.Color(0xf4f0ee),
           ior: 1.38,
-          specularIntensity: 0.22,
+          specularIntensity: specInt,
           envMapIntensity: 0.38,
           side: origMat.side ?? THREE.FrontSide,
         });
@@ -437,15 +439,15 @@ function createMaterialForTag(tag, obj) {
       const mat = new THREE.MeshPhysicalMaterial({
         color: 0x000000,
         transparent: true,
-        opacity: 0.92,
+        opacity: 0.42,
         blending: THREE.AdditiveBlending,
-        roughness: 0.015,
+        roughness: 0.03,
         metalness: 0.0,
         ior: 1.333,
         clearcoat: 1.0,
-        clearcoatRoughness: 0.01,
-        specularIntensity: 1.0,
-        envMapIntensity: 1.95,
+        clearcoatRoughness: 0.02,
+        specularIntensity: 0.90,
+        envMapIntensity: 0.85,
         depthWrite: false,
         side: THREE.FrontSide,
       });
@@ -592,10 +594,10 @@ function createMaterialForTag(tag, obj) {
           color: baseColor,
           roughness: 0.68,
           metalness: 0.0,
-          sheen: 0.18,
-          sheenRoughness: 0.72,
-          sheenColor: baseColor.clone().lerp(new THREE.Color(0xffffff), 0.22),
-          envMapIntensity: 0.32,
+          sheen: 0.03,
+          sheenRoughness: 0.78,
+          sheenColor: baseColor.clone(),
+          envMapIntensity: 0.12,
           side: THREE.DoubleSide,
         });
         obj.castShadow = false;
@@ -1105,6 +1107,11 @@ export function createAnatomicaViewer(container, options = {}) {
       else out.gaze_right = Math.min(-gx, 1.0);
       if (gy >= 0) out.gaze_up = Math.min(gy, 1.0);
       else out.gaze_down = Math.min(-gy, 1.0);
+      // Subtle physiological pupillary light reflex: constricts as penlight crosses center axis
+      const distCenter = Math.min(1.0, Math.hypot(gx, gy) / 1.15);
+      const pupilReflex = Math.max(0.0, Math.min(0.55, 0.55 * distCenter));
+      out.pupil_dilate_left = pupilReflex;
+      out.pupil_dilate_right = pupilReflex;
     }
 
     if (explicitMorphOverrides) {

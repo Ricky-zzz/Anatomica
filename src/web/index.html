@@ -1799,7 +1799,15 @@
       exploreState.penlight = false;
       updateExploreExamButtons();
       const sevSlider = document.getElementById('explore-severity-slider');
-      if (sevSlider) sevSlider.value = '50';
+      const sevWrap = sevSlider?.closest('.explore-severity-wrap');
+      if (sevSlider) {
+        sevSlider.value = '50';
+        sevSlider.disabled = false;
+      }
+      if (sevWrap) {
+        sevWrap.style.opacity = '';
+        sevWrap.removeAttribute('title');
+      }
       const toggleBtn = document.getElementById('explore-3d-toggle-btn');
       if (toggleBtn) toggleBtn.textContent = 'png';
 
@@ -1817,7 +1825,20 @@
       document.body.style.overflow = 'hidden';
       requestAnimationFrame(() => {
         if (window.mount3DViewer) {
-          window.mount3DViewer('explore-3d-stage', glbUrl, pngUrl, { fillContainer: true });
+          window.mount3DViewer('explore-3d-stage', glbUrl, pngUrl, {
+            fillContainer: true,
+            onLoaded: () => {
+              const rig = document.getElementById('explore-3d-stage')?._getRigInfo?.();
+              const hasSev = Boolean(rig?.has_severity_deltas);
+              if (sevSlider) sevSlider.disabled = !hasSev;
+              if (sevWrap) {
+                sevWrap.style.opacity = hasSev ? '' : '0.45';
+                sevWrap.title = hasSev
+                  ? 'Adjust structural sign severity (mild to severe)'
+                  : 'Severity slider applies to structural signs (ptosis, droop, edema, swelling)';
+              }
+            },
+          });
         }
       });
     }
