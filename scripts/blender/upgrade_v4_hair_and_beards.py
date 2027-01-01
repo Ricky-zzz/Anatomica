@@ -408,10 +408,11 @@ def _generate_procedural_strand_atlas(
     normal_rgb = np.stack([nx / n_len * 0.5 + 0.5, ny / n_len * 0.5 + 0.5, nz / n_len * 0.5 + 0.5], axis=-1)
 
     # 3-channel RGB roughness: R=strand_var, G=roughness, B=per-strand Kajiya-Kay shift jitter
+    # Matte natural hair roughness prevents plastic bowling-ball specular on dark crowns!
     if is_beard:
-        rough_g = np.clip(0.66 - 0.16 * (luma_detail - 0.54), 0.48, 0.78)
+        rough_g = np.clip(0.76 - 0.12 * (luma_detail - 0.54), 0.64, 0.88)
     else:
-        rough_g = np.clip(0.50 - 0.18 * (luma_detail - 0.54), 0.34, 0.68)
+        rough_g = np.clip(0.68 - 0.14 * (luma_detail - 0.54), 0.56, 0.82)
     shift_b = np.clip(0.50 + (strand_id - 0.50) * 0.85, 0.08, 0.92)
     # Add gentle axial wave inside shift_b so shift varies subtly per strand & length
     shift_jit = _build_shift_jitter_rgb(luma_detail, rough_g, size, seed=seed + 71, vertical_freq=78.0 if is_beard else 110.0)
@@ -431,12 +432,40 @@ def _generate_procedural_strand_atlas(
     return diffuse_rgba, normal_rgb, rough_rgb
 
 
+def _dilate_masked(arr: np.ndarray, valid_mask: np.ndarray, iters: int = 6) -> np.ndarray:
+    """Pure-NumPy 8-neighbor dilation filling invalid pixels from nearest valid neighbors."""
+    out = arr.astype(np.float32, copy=True)
+    vm = valid_mask.astype(bool, copy=True)
+    h, w = vm.shape
+    for _ in range(int(iters)):
+        if np.all(vm):
+            break
+        pad_v = np.pad(out, ((1, 1), (1, 1)), mode="edge")
+        pad_m = np.pad(vm, ((1, 1), (1, 1)), mode="constant", constant_values=False)
+        acc = np.zeros_like(out)
+        cnt = np.zeros((h, w), dtype=np.float32)
+        for dy in (-1, 0, 1):
+            for dx in (-1, 0, 1):
+                if dy == 0 and dx == 0:
+                    continue
+                m_s = pad_m[1 + dy : 1 + dy + h, 1 + dx : 1 + dx + w]
+                acc += np.where(m_s, pad_v[1 + dy : 1 + dy + h, 1 + dx : 1 + dx + w], 0.0)
+                cnt += m_s.astype(np.float32)
+        fill = (~vm) & (cnt > 0.0)
+        if not np.any(fill):
+            break
+        out[fill] = acc[fill] / cnt[fill]
+        vm[fill] = True
+    return out
+
+
 def _generate_legacy_strand_textures(
     src_tex_path: Path,
     out_prefix: Path,
     *,
     is_infant_wispy: bool = False,
     is_curly: bool = False,
+    seam_uv_pts: Optional[np.ndarray] = None,
     size: int = TEX_SIZE,
     seed: int = 42,
 ) -> None:
@@ -457,7 +486,8 @@ def _generate_legacy_strand_textures(
 
     hp = luma - _gaussian_blur(luma, 3.0)
     luma_detail = np.clip(luma_norm + hp * 1.45, 0.14, 0.98)
-    neutral_rgb = np.stack([luma_detail, luma_detail, luma_detail], axis=-1)
+    # Dilate hair luminance outward into transparent background so mip/bilinear filtering never pulls white
+    luma_detail = _dilate_masked(luma_detail, alpha > 0.12, iters=6)
 
     if is_infant_wispy:
         rng = np.random.default_rng(42)
@@ -469,9 +499,33 @@ def _generate_legacy_strand_textures(
         alpha_fill = _gaussian_blur(alpha, 2.2)
         alpha_out = np.clip(np.maximum(alpha, np.where(alpha_fill > 0.22, 0.92, alpha_fill * 2.2)), 0.0, 1.0)
         luma_detail = np.clip(0.32 + 0.68 * luma_detail, 0.26, 0.94)
-        neutral_rgb = np.stack([luma_detail, luma_detail, luma_detail], axis=-1)
     else:
         alpha_out = np.clip(alpha, 0.0, 1.0)
+
+    # Pad strictly interior UV-seam borders (e.g. short02 crown split) with dilated strand luma & solid alpha
+    if seam_uv_pts is not None and len(seam_uv_pts) > 0:
+        seam_mask = np.zeros((size, size), dtype=np.float32)
+        rad = 5
+        oy, ox = np.ogrid[-rad : rad + 1, -rad : rad + 1]
+        disk = (ox * ox + oy * oy) <= (rad * rad)
+        cx_arr = np.clip(np.rint(seam_uv_pts[:, 0] * (size - 1)).astype(np.int32), 0, size - 1)
+        cy_arr = np.clip(np.rint((1.0 - seam_uv_pts[:, 1]) * (size - 1)).astype(np.int32), 0, size - 1)
+        uniq_px = np.unique(np.stack([cy_arr, cx_arr], axis=-1), axis=0)
+        for cy, cx in uniq_px.tolist():
+            y0 = max(0, cy - rad)
+            y1 = min(size, cy + rad + 1)
+            x0 = max(0, cx - rad)
+            x1 = min(size, cx + rad + 1)
+            d_sub = disk[y0 - (cy - rad) : y1 - (cy - rad), x0 - (cx - rad) : x1 - (cx - rad)]
+            seam_mask[y0:y1, x0:x1] = np.where(d_sub, 1.0, seam_mask[y0:y1, x0:x1])
+        near_opaque = (_gaussian_blur((alpha_out > 0.65).astype(np.float32), 3.0) > 0.25).astype(np.float32)
+        seam_mask *= near_opaque
+        luma_detail = _dilate_masked(luma_detail, alpha_out > 0.55, iters=6)
+        seam_soft = _gaussian_blur(seam_mask, 1.0)
+        alpha_out = np.maximum(alpha_out, seam_soft)
+        alpha_out[seam_mask > 0.5] = 1.0
+
+    neutral_rgb = np.stack([luma_detail, luma_detail, luma_detail], axis=-1)
 
     height = _gaussian_blur(luma_detail * np.clip(alpha_out * 1.8, 0.15, 1.0), 0.8 if not is_curly else 1.2)
     gx = np.zeros_like(height)
@@ -486,11 +540,11 @@ def _generate_legacy_strand_textures(
     normal_rgb = np.stack([nx / n_len * 0.5 + 0.5, ny / n_len * 0.5 + 0.5, nz / n_len * 0.5 + 0.5], axis=-1)
 
     if is_curly:
-        rough_g = np.clip(0.76 - 0.18 * (luma_detail - 0.5), 0.58, 0.90)
+        rough_g = np.clip(0.84 - 0.14 * (luma_detail - 0.5), 0.70, 0.94)
     elif is_infant_wispy:
-        rough_g = np.clip(0.56 - 0.14 * (luma_detail - 0.5), 0.42, 0.72)
+        rough_g = np.clip(0.72 - 0.12 * (luma_detail - 0.5), 0.58, 0.86)
     else:
-        rough_g = np.clip(0.52 - 0.18 * (luma_detail - 0.5), 0.34, 0.74)
+        rough_g = np.clip(0.70 - 0.14 * (luma_detail - 0.5), 0.56, 0.86)
 
     rough_rgb = _build_shift_jitter_rgb(luma_detail, rough_g, size, seed=seed, vertical_freq=88.0 if not is_curly else 52.0)
 
@@ -555,17 +609,16 @@ def _load_ict_data() -> Dict[str, np.ndarray]:
         & (~tri_has_llip)
         & (~tri_has_lip)
     )
-    # Lower jaw / chin / lower-lip-below-vermilion / sideburn cheek-fade binding
+    # Lower jaw / chin / sub-labial lower-lip border / sideburn cheek-fade binding
     lower_beard_mask = (
         (f_tc[:, 1] > -10.5)
         & (f_tc[:, 1] < 2.2)
         & (np.abs(f_tc[:, 0]) < 8.4)
         & (f_tc[:, 2] > 0.2)
         & (~tri_has_ulip)
-        & (~tri_has_lip)
         & (
-            (f_tc[:, 1] < -4.2)  # below lower lip opening -> chin, jaw, neck-line
-            | (np.abs(f_tc[:, 0]) > 2.95)  # lateral cheek / sideburn zone outside mouth
+            (f_tc[:, 1] < -4.05)  # includes sub-labial lower-lip border (moves with mandible!)
+            | ((np.abs(f_tc[:, 0]) > 2.95) & (~tri_has_lip))  # lateral cheek / sideburn outside mouth
         )
     )
 
@@ -727,25 +780,31 @@ def _anti_clipping_clearance(
 
 
 def _laplacian_smooth_masked(verts: np.ndarray, faces: np.ndarray, weights: np.ndarray, iters: int = 2, lam: float = 0.32) -> np.ndarray:
-    """Gentle tangential Laplacian smoothing weighted by per-vertex mask."""
+    """Gentle tangential Laplacian smoothing welding coincident UV-split 3D vertices first."""
     out = verts.copy()
-    n = len(out)
     if iters <= 0 or not np.any(weights > 0.01):
         return out
-    adj_sum = np.zeros_like(out)
-    adj_cnt = np.zeros(n, dtype=np.float64)
-    edges = np.concatenate([faces[:, [0, 1]], faces[:, [1, 2]], faces[:, [2, 0]]], axis=0)
+    keys = np.round(out * 1000.0).astype(np.int64)
+    _, first_idx, inv = np.unique(keys, axis=0, return_index=True, return_inverse=True)
+    w_out = out[first_idx].copy()
+    w_faces = inv[faces]
+    w_weights = np.zeros(len(w_out), dtype=np.float64)
+    np.maximum.at(w_weights, inv, weights)
+    n_w = len(w_out)
+    adj_sum = np.zeros_like(w_out)
+    adj_cnt = np.zeros(n_w, dtype=np.float64)
+    edges = np.concatenate([w_faces[:, [0, 1]], w_faces[:, [1, 2]], w_faces[:, [2, 0]]], axis=0)
     for _ in range(iters):
         adj_sum.fill(0.0)
         adj_cnt.fill(0.0)
-        np.add.at(adj_sum, edges[:, 0], out[edges[:, 1]])
-        np.add.at(adj_sum, edges[:, 1], out[edges[:, 0]])
+        np.add.at(adj_sum, edges[:, 0], w_out[edges[:, 1]])
+        np.add.at(adj_sum, edges[:, 1], w_out[edges[:, 0]])
         np.add.at(adj_cnt, edges[:, 0], 1.0)
         np.add.at(adj_cnt, edges[:, 1], 1.0)
         valid = adj_cnt > 0.5
-        avg = np.where(valid[:, None], adj_sum / np.maximum(adj_cnt[:, None], 1.0), out)
-        out += (avg - out) * (weights[:, None] * float(lam))
-    return out
+        avg = np.where(valid[:, None], adj_sum / np.maximum(adj_cnt[:, None], 1.0), w_out)
+        w_out += (avg - w_out) * (w_weights[:, None] * float(lam))
+    return w_out[inv]
 
 
 def _scalp_hug_forehead_and_temples(
@@ -1008,40 +1067,42 @@ def _build_legacy_wisp_layer(
     is_ponytail = style_name == "hair_ponytail"
 
     # A. Hairline wispy baby-hairs / forehead contour wisps (strictly above eyebrows Y > 6.8!)
-    n_fh = 10 if is_receding else (14 if is_longish else 16)
-    xs = np.linspace(-6.4, 6.4, n_fh)
-    for idx, x0 in enumerate(xs):
-        if is_receding and abs(x0) > 2.2 and abs(x0) < 5.6:
-            continue
-        side_s = 1.0 if x0 >= 0 else -1.0
-        y_root = (10.5 if is_receding else 9.7) - 0.042 * (x0 * x0) + float(rng.uniform(-0.22, 0.28))
-        z_root = 10.6 - 0.08 * (x0 * x0)
-        q0, n0, _ = _project_to_skin(np.array([x0, y_root, z_root]), skin_bvh, skin_tris, skin_normals)
+    #    Skip for ponytail: ponytail01's pulled-back silver hairline is already clean & feathered.
+    if not is_ponytail:
+        n_fh = 10 if is_receding else (14 if is_longish else 16)
+        xs = np.linspace(-6.4, 6.4, n_fh)
+        for idx, x0 in enumerate(xs):
+            if is_receding and abs(x0) > 2.2 and abs(x0) < 5.6:
+                continue
+            side_s = 1.0 if x0 >= 0 else -1.0
+            y_root = (10.5 if is_receding else 9.7) - 0.042 * (x0 * x0) + float(rng.uniform(-0.22, 0.28))
+            z_root = 10.6 - 0.08 * (x0 * x0)
+            q0, n0, _ = _project_to_skin(np.array([x0, y_root, z_root]), skin_bvh, skin_tris, skin_normals)
 
-        length = float(rng.uniform(1.6, 2.8)) if (is_ponytail or style_name == "hair_short") else float(rng.uniform(2.2, 4.4))
-        if is_receding:
-            length *= 0.65
-        steps = 7
-        cl = np.empty((steps, 3), dtype=np.float64)
-        ns = np.empty((steps, 3), dtype=np.float64)
-        ws = np.empty(steps, dtype=np.float64)
-        w_base = float(rng.uniform(0.75, 1.35)) if not is_curly else float(rng.uniform(1.1, 1.7))
+            length = float(rng.uniform(1.6, 2.8)) if style_name == "hair_short" else float(rng.uniform(2.2, 4.4))
+            if is_receding:
+                length *= 0.65
+            steps = 7
+            cl = np.empty((steps, 3), dtype=np.float64)
+            ns = np.empty((steps, 3), dtype=np.float64)
+            ws = np.empty(steps, dtype=np.float64)
+            w_base = float(rng.uniform(0.75, 1.35)) if not is_curly else float(rng.uniform(1.1, 1.7))
 
-        for s in range(steps):
-            t = s / (steps - 1)
-            # Sweep gently outward away from center toward temples so eyes/brows stay 100% clear
-            dx = side_s * (0.45 + 1.15 * t) * (1.0 if abs(x0) > 1.2 else 0.55)
-            dy = -length * (0.28 * t if is_ponytail else 0.58 * t) + (0.35 * t if is_receding else 0.0)
-            pt_raw = q0 + np.array([dx, dy, -0.35 * t])
-            qs, n_s, _ = _project_to_skin(pt_raw, skin_bvh, skin_tris, skin_normals)
-            # Snug hug off forehead: 0.22 -> 0.42 cm (ZERO visor hover!)
-            lift = (0.22 if not is_curly else 0.30) + (0.16 + 0.10 * float(rng.random())) * (t ** 1.1)
-            cl[s] = qs + n_s * lift
-            ns[s] = n_s
-            ws[s] = w_base * (1.0 - 0.55 * (t ** 1.3))
+            for s in range(steps):
+                t = s / (steps - 1)
+                # Sweep gently outward away from center toward temples so eyes/brows stay 100% clear
+                dx = side_s * (0.45 + 1.15 * t) * (1.0 if abs(x0) > 1.2 else 0.55)
+                dy = -length * 0.58 * t + (0.35 * t if is_receding else 0.0)
+                pt_raw = q0 + np.array([dx, dy, -0.35 * t])
+                qs, n_s, _ = _project_to_skin(pt_raw, skin_bvh, skin_tris, skin_normals)
+                # Snug hug off forehead: 0.22 -> 0.42 cm (ZERO visor hover!)
+                lift = (0.22 if not is_curly else 0.30) + (0.16 + 0.10 * float(rng.random())) * (t ** 1.1)
+                cl[s] = qs + n_s * lift
+                ns[s] = n_s
+                ws[s] = w_base * (1.0 - 0.55 * (t ** 1.3))
 
-        u_rng = strip_pool[1] if (idx % 2 == 0 or is_ponytail) else strip_pool[0]
-        cards.append(_build_ribbon_card(cl, ns, ws, u_rng, arch_cm=0.05))
+            u_rng = strip_pool[1] if idx % 2 == 0 else strip_pool[0]
+            cards.append(_build_ribbon_card(cl, ns, ws, u_rng, arch_cm=0.05))
 
     # B. Face-framing temple & outer side wisps (outside cheekbones |X| >= 7.2)
     n_side = 10 if is_longish else 6
@@ -1124,6 +1185,44 @@ def _build_wavy_layered_hair(
     strip_mid = (0.265, 0.485)
     strip_frame = (0.515, 0.735)
     strip_wisp = (0.765, 0.985)
+
+    # Tier 1A-Crown: Dense continuous crown canopy (~64 wide overlapping arched cards) rooted along the part
+    # sweeping gracefully left & right across the top vault so zero bare scalp or white glare ever shows!
+    n_crown_z = 16
+    for zi in range(n_crown_z):
+        zf = zi / max(n_crown_z - 1, 1)
+        z_r = 8.6 - zf * 13.8  # covers front hairline (+8.6) all the way over rear crown (-5.2)
+        for side_s in (-1.0, 1.0):
+            for layer_i in range(2):
+                x_r = part_x - side_s * (0.35 + 0.25 * layer_i)  # slight cross-part overlap hides seam!
+                y_r = 14.5 - 0.042 * (z_r * z_r) - 0.03 * (x_r * x_r)
+                q_root, n_root, _ = _project_to_skin(np.array([x_r, y_r, z_r]), skin_bvh, all_outer_tris, skin_normals)
+                steps = 10
+                cl = np.empty((steps, 3), dtype=np.float64)
+                ns = np.empty((steps, 3), dtype=np.float64)
+                ws = np.empty(steps, dtype=np.float64)
+                w_base = float(rng.uniform(3.6, 4.6))
+                span_x = 8.2 + 1.4 * math.sin(zf * math.pi)
+                # Front rows sweep gently sideways past temples (keeping eyes/brows/forehead 100% clear)
+                drop_y = (6.8 if z_r > 5.0 else 9.8) + 2.4 * layer_i
+                z_drift = (-2.6 if z_r > 4.5 else -1.8) * (1.0 - 0.35 * zf)
+                for s in range(steps):
+                    t = s / (steps - 1)
+                    p_try = np.array([
+                        q_root[0] + side_s * span_x * (t ** 0.78),
+                        q_root[1] - drop_y * (t ** 1.25),
+                        q_root[2] + z_drift * (t ** 1.05),
+                    ])
+                    qs, n_s, _ = _project_to_skin(p_try, skin_bvh, all_outer_tris, skin_normals)
+                    # Rounded crown volume hugging forehead rim tightly
+                    base_lift = 0.26 + 0.14 * layer_i
+                    arch_lift = (0.34 if z_r > 5.5 else 0.44) * math.sin(t * math.pi * 0.85)
+                    if z_r > 6.5 and s <= 2:
+                        arch_lift *= 0.42
+                    cl[s] = qs + n_s * (base_lift + arch_lift)
+                    ns[s] = n_s
+                    ws[s] = w_base * (1.0 - 0.18 * (t ** 1.8))
+                main_parts.append(_build_ribbon_card(cl, ns, ws, strip_dense if layer_i == 0 else strip_mid, arch_cm=0.14))
 
     # Tier 1: ~168 lush wide overlapping arched wavy shoulder-length cards radiating around full head
     n_az = 56
@@ -1225,34 +1324,37 @@ def _build_wavy_layered_hair(
             else:
                 wisp_parts.append(_build_ribbon_card(cl, ns, ws, strip_frame if ai % 2 == 0 else strip_wisp, arch_cm=0.09))
 
-    # Tier 2: Extra delicate crown flyaways & front face-framing wisps
+    # Tier 2: Soft lush curtain-framing locks rooted strictly INSIDE the upper crown/hairline (Y >= 10.6 cm)
+    # sweeping smoothly sideways & down past the temples (NO thin diagonal scratches on bare forehead!).
     for side_s in (-1.0, 1.0):
-        for k in range(8):
-            frac = k / 7.0
-            x_r = side_s * (2.5 + frac * 4.4)
-            y_r = 9.95 - 0.045 * (x_r * x_r) + float(rng.uniform(-0.15, 0.25))
-            z_r = 10.6 - 0.08 * (x_r * x_r)
+        for k in range(10):
+            frac = k / 9.0
+            x_r = part_x + side_s * (0.45 + frac * 4.1)
+            y_r = 12.1 - 0.045 * ((x_r - part_x) ** 2) + float(rng.uniform(-0.15, 0.22))
+            z_r = 9.2 - 0.11 * (x_r * x_r)
             q0, n0, _ = _project_to_skin(np.array([x_r, y_r, z_r]), skin_bvh, all_outer_tris, skin_normals)
-            steps = 8
+            steps = 10
             cl = np.empty((steps, 3), dtype=np.float64)
             ns = np.empty((steps, 3), dtype=np.float64)
             ws = np.empty(steps, dtype=np.float64)
-            w_base = float(rng.uniform(0.95, 1.50))
-            len_w = float(rng.uniform(4.2, 8.5))
+            w_base = float(rng.uniform(2.1, 3.0))
+            len_w = float(rng.uniform(9.5, 14.5))
             for s in range(steps):
                 t = s / (steps - 1)
+                # Sweep decisively laterally past the temples before draping down outside cheekbones
+                lat_x = part_x + side_s * (0.45 + frac * 4.1 + (6.8 - frac * 2.2) * (t ** 0.65))
                 p_try = np.array([
-                    q0[0] + side_s * (1.2 + 2.4 * frac) * t,
-                    q0[1] - len_w * (0.42 * t + 0.58 * t * t),
-                    q0[2] - 1.9 * t,
+                    lat_x,
+                    q0[1] - len_w * (0.18 * t + 0.82 * (t ** 1.35)),
+                    q0[2] - (3.6 + 1.4 * frac) * (t ** 0.85),
                 ])
-                if p_try[1] < 5.0 and abs(p_try[0]) < 7.6:
-                    p_try[0] = side_s * 7.6
+                if p_try[1] < 6.8 and abs(p_try[0]) < 7.5:
+                    p_try[0] = side_s * 7.5
                 qs, n_s, _ = _project_to_skin(p_try, skin_bvh, all_outer_tris, skin_normals)
-                cl[s] = qs + n_s * (0.24 + 0.18 * t)
+                cl[s] = qs + n_s * (0.28 + 0.20 * math.sin(t * math.pi * 0.82))
                 ns[s] = n_s
-                ws[s] = w_base * (1.0 - 0.58 * (t ** 1.4))
-            wisp_parts.append(_build_ribbon_card(cl, ns, ws, strip_wisp if k % 2 == 0 else strip_frame, arch_cm=0.05))
+                ws[s] = w_base * (1.0 - 0.44 * (t ** 1.6))
+            main_parts.append(_build_ribbon_card(cl, ns, ws, strip_mid if k % 2 == 0 else strip_dense, arch_cm=0.10))
 
     main_v, main_f, main_uv = _merge_meshes(main_parts)
     wisp_v, wisp_f, wisp_uv = _merge_meshes(wisp_parts)
@@ -1293,6 +1395,37 @@ def _build_swept_medium_hair(
     strip_mid = (0.265, 0.485)
     strip_frame = (0.515, 0.735)
     strip_wisp = (0.765, 0.985)
+
+    # Tier 1A-CrossPart: Overlapping canopy sweeping right-and-back straight across part_x so zero
+    # white bald V-gap or exposed scalp shows anywhere on top of the head!
+    for ri in range(10):
+        rf = ri / 9.0
+        z_row = 9.0 - rf * 12.2
+        for ci in range(8):
+            cf = ci / 7.0
+            x_r = -5.8 + cf * 11.6
+            y_r = 14.5 - 0.052 * (x_r * x_r) - 0.044 * (z_row * z_row)
+            q_root, n_root, _ = _project_to_skin(np.array([x_r, y_r, z_row]), skin_bvh, all_outer_tris, skin_normals)
+            steps = 8
+            cl = np.empty((steps, 3), dtype=np.float64)
+            ns = np.empty((steps, 3), dtype=np.float64)
+            ws = np.empty(steps, dtype=np.float64)
+            w_base = float(rng.uniform(3.6, 4.6))
+            for s in range(steps):
+                t = s / (steps - 1)
+                p_try = np.array([
+                    q_root[0] + (2.4 + 0.8 * (1.0 - rf)) * t,
+                    q_root[1] + 0.24 * math.sin(t * math.pi) - 3.0 * (t ** 1.35),
+                    q_root[2] - 6.6 * t,
+                ])
+                qs, n_s, _ = _project_to_skin(p_try, skin_bvh, all_outer_tris, skin_normals)
+                lift = 0.24 + 0.22 * math.sin(t * math.pi * 0.85)
+                if ri == 0 and s <= 2:
+                    lift = min(lift, 0.30 + 0.04 * s)
+                cl[s] = qs + n_s * lift
+                ns[s] = n_s
+                ws[s] = w_base * (1.0 - 0.22 * (t ** 1.6))
+            main_parts.append(_build_ribbon_card(cl, ns, ws, strip_dense, arch_cm=0.14))
 
     # Tier 1A: Lush dense overlapping swept-back / side-swept crown volume (128 wide arched cards)
     n_top_rows = 8
@@ -1404,54 +1537,56 @@ def _build_swept_medium_hair(
             ws[s] = w_base * (1.0 - 0.38 * (t ** 1.4))
         main_parts.append(_build_ribbon_card(cl, ns, ws, strip_mid if k % 2 == 0 else strip_dense, arch_cm=0.07))
 
-    # Tier 2C: Tapered preauricular temple sideburn wisps reaching down to Y=+2.8cm to meet beard sideburns
+    # Tier 2C: Fine feathered preauricular temple sideburn wisps tapering organically toward Y=+2.8cm
     for side_s in (-1.0, 1.0):
-        for sb_i in range(4):
-            y_r = 6.2 - sb_i * 0.55
-            z_r = 4.6 + sb_i * 0.12
+        for sb_i in range(6):
+            frac_sb = sb_i / 5.0
+            y_r = 6.6 - frac_sb * 2.8
+            z_r = 4.4 + frac_sb * 0.45
             x_r = side_s * 7.05
             q0, n0, _ = _project_to_skin(np.array([x_r, y_r, z_r]), skin_bvh, all_outer_tris, skin_normals)
             steps = 5
             cl = np.empty((steps, 3), dtype=np.float64)
             ns = np.empty((steps, 3), dtype=np.float64)
             ws = np.empty(steps, dtype=np.float64)
-            w_base = float(rng.uniform(0.95, 1.35))
+            w_base = float(rng.uniform(0.75, 1.15))
             for s in range(steps):
                 t = s / (steps - 1)
-                p_try = np.array([q0[0], max(2.8, q0[1] - (2.6 + 0.4 * sb_i) * t), q0[2] - 0.55 * t])
+                p_try = np.array([q0[0], max(2.8, q0[1] - (2.4 + 0.3 * sb_i) * t), q0[2] - 0.55 * t])
                 qs, n_s, _ = _project_to_skin(p_try, skin_bvh, all_outer_tris, skin_normals)
-                cl[s] = qs + n_s * (0.14 + 0.10 * (1.0 - t))
+                cl[s] = qs + n_s * (0.12 + 0.08 * (1.0 - t))
                 ns[s] = n_s
-                ws[s] = w_base * (1.0 - 0.55 * (t ** 1.3))
-            wisp_parts.append(_build_ribbon_card(cl, ns, ws, strip_frame if sb_i % 2 == 0 else strip_wisp, arch_cm=0.04))
+                ws[s] = w_base * (1.0 - 0.62 * (t ** 1.3))
+            wisp_parts.append(_build_ribbon_card(cl, ns, ws, strip_wisp, arch_cm=0.03))
 
-    # Tier 2B: Loose diagonal swept forehead locks (18 soft tapered wisps breaking up hairline!)
-    for k in range(18):
-        kf = k / 17.0
-        x_r = -5.4 + kf * 10.8
-        y_r = 10.65 - 0.032 * (x_r * x_r) + 0.18 * math.sin(k * 1.9)
-        z_r = 10.1 - 0.08 * (x_r * x_r)
+    # Tier 2B: 30 densely overlapping, smoothly tapered side-swept hairline locks (zero choppy bangs!)
+    for k in range(30):
+        kf = k / 29.0
+        x_r = -6.0 + kf * 12.0
+        y_r = 10.75 - 0.030 * (x_r * x_r) + 0.10 * math.sin(k * 1.1)
+        z_r = 10.2 - 0.075 * (x_r * x_r)
         q0, n0, _ = _project_to_skin(np.array([x_r, y_r, z_r]), skin_bvh, all_outer_tris, skin_normals)
-        sweep = 1.0 if x_r >= part_x else -1.0
-        len_w = float(rng.uniform(3.2, 5.2))
+        # Smooth unified side-sweep toward viewer's left/patient's left (+X) across forehead
+        sweep = 1.0 if x_r >= -4.8 else -1.0
+        len_w = float(rng.uniform(2.8, 4.1))
         steps = 8
         cl = np.empty((steps, 3), dtype=np.float64)
         ns = np.empty((steps, 3), dtype=np.float64)
         ws = np.empty(steps, dtype=np.float64)
-        w_base = float(rng.uniform(1.4, 2.2))
+        w_base = float(rng.uniform(1.9, 2.7))
         for s in range(steps):
             t = s / (steps - 1)
             p_try = np.array([
-                q0[0] + sweep * (2.2 * t + 0.6 * t * t),
-                q0[1] - len_w * (0.54 * t - 0.06 * t * t),
-                q0[2] - 0.65 * t,
+                q0[0] + sweep * (2.6 * t + 0.5 * t * t),
+                q0[1] - len_w * (0.28 * t + 0.08 * t * t),
+                q0[2] - 1.10 * t,
             ])
-            p_try[1] = max(p_try[1], 7.15)
+            p_try[1] = max(p_try[1], 7.85)
             qs, n_s, _ = _project_to_skin(p_try, skin_bvh, all_outer_tris, skin_normals)
-            cl[s] = qs + n_s * (0.24 + 0.22 * math.sin(t * math.pi * 0.85))
+            cl[s] = qs + n_s * (0.22 + 0.18 * math.sin(t * math.pi * 0.85))
             ns[s] = n_s
-            ws[s] = w_base * (1.0 - 0.48 * (t ** 1.3))
-        wisp_parts.append(_build_ribbon_card(cl, ns, ws, strip_frame if k % 2 == 0 else strip_mid, arch_cm=0.06))
+            ws[s] = w_base * (1.0 - 0.42 * (t ** 1.4))
+        wisp_parts.append(_build_ribbon_card(cl, ns, ws, strip_mid if k % 3 != 0 else strip_frame, arch_cm=0.06))
 
     # Outer crown & temple flyaways
     for k in range(24):
@@ -1819,6 +1954,55 @@ def _rebuild_legacy_style(
             restrict_upper_roots=restrict_upper_roots, min_clearance_cm=min_clearance_cm, smooth_iters=1,
         )
 
+    seam_uv_pts: Optional[np.ndarray] = None
+    if style_name == "hair_swept_medium":
+        keys = np.round(v_fit * 1000.0).astype(np.int64)
+        _, first_idx, inv = np.unique(keys, axis=0, return_index=True, return_inverse=True)
+        w_v = v_fit[first_idx]
+        w_f = inv[f_raw]
+        # Open boundary welded vertices (hairline, bangs, temples, sideburns)
+        edge_cnt: Dict[Tuple[int, int], int] = {}
+        for tri in w_f:
+            for e0, e1 in ((int(tri[0]), int(tri[1])), (int(tri[1]), int(tri[2])), (int(tri[2]), int(tri[0]))):
+                ek = (e0, e1) if e0 < e1 else (e1, e0)
+                edge_cnt[ek] = edge_cnt.get(ek, 0) + 1
+        b_verts = sorted({vi for (a, b), c in edge_cnt.items() if c == 1 for vi in (a, b)})
+        if b_verts:
+            b_pts = w_v[b_verts]
+            d_bound = np.min(np.linalg.norm(w_v[:, None, :] - b_pts[None, :, :], axis=-1), axis=1)
+        else:
+            d_bound = np.full(len(w_v), 999.0, dtype=np.float64)
+        # True UV-seam welded vertices (>=2 split indices whose UVs differ by > 0.05) AND strictly interior
+        w_to_orig: Dict[int, List[int]] = {}
+        for oi, wi in enumerate(inv.tolist()):
+            w_to_orig.setdefault(wi, []).append(oi)
+        interior_seam_w = np.zeros(len(w_v), dtype=bool)
+        for wi, olist in w_to_orig.items():
+            if len(olist) >= 2 and d_bound[wi] > 1.80:
+                uv_g = uv_raw[olist]
+                max_uv_diff = float(np.max(np.linalg.norm(uv_g[:, None, :] - uv_g[None, :, :], axis=-1)))
+                if max_uv_diff > 0.05:
+                    interior_seam_w[wi] = True
+        interior_seam_v = interior_seam_w[inv]
+        if np.any(interior_seam_v):
+            uv_samples: List[np.ndarray] = [uv_raw[interior_seam_v]]
+            t_interp = np.linspace(0.0, 1.0, 5, dtype=np.float32)[:, None]
+            edge_pts: List[np.ndarray] = []
+            seen_e = set()
+            for tri in f_raw:
+                for e0, e1 in ((int(tri[0]), int(tri[1])), (int(tri[1]), int(tri[2])), (int(tri[2]), int(tri[0]))):
+                    ek = (e0, e1) if e0 < e1 else (e1, e0)
+                    if ek in seen_e:
+                        continue
+                    seen_e.add(ek)
+                    if interior_seam_v[e0] and interior_seam_v[e1]:
+                        uv0, uv1 = uv_raw[e0], uv_raw[e1]
+                        if float(np.linalg.norm(uv0 - uv1)) < 0.15:
+                            edge_pts.append((1.0 - t_interp) * uv0[None, :] + t_interp * uv1[None, :])
+            if edge_pts:
+                uv_samples.extend(edge_pts)
+            seam_uv_pts = np.vstack(uv_samples).astype(np.float32)
+
     max_err = _save_hair_npz(
         style_name, v_fit, f_raw, uv_raw, wisp_v, wisp_f, wisp_uv,
         v_neutral, cranium_tris, cranium_bvh, is_wispy=infant_wispy,
@@ -1828,6 +2012,7 @@ def _rebuild_legacy_style(
         OUT_TEX_DIR / style_name,
         is_infant_wispy=infant_wispy,
         is_curly=is_curly,
+        seam_uv_pts=seam_uv_pts,
         size=TEX_SIZE,
         seed=seed + 19,
     )
@@ -1926,20 +2111,20 @@ def _beard_density_field(
     neck_z_fade = _smoothstep(jaw_back_z - 0.85, jaw_back_z + 0.65, z)
     mandible_clip = neck_y_fade * neck_z_fade
 
-    # Natural bare-skin lower-lip side indentations flanking the central soul patch
-    lip_dip = 1.0 - 0.86 * np.exp(-((((ax - 1.72) / 0.72) ** 2) + (((y + 4.95) / 0.58) ** 2)))
+    # Natural soft lower-lip side fading flanking the central soul patch (no harsh square bare cutout!)
+    lip_dip = 1.0 - 0.48 * np.exp(-((((ax - 1.65) / 0.88) ** 2) + (((y + 4.85) / 0.68) ** 2)))
 
     # Ear tragus mask so beard & sideburns stay cleanly preauricular
     not_ear = 1.0 - _smoothstep(6.95, 7.55, ax) * (1.0 - _smoothstep(3.2, 4.8, z))
 
-    # 1. Refined arched mustache hugging upper lip contour (zero flat bar across philtrum)
+    # 1. Refined arched mustache hugging upper lip contour smoothly down to vermilion border
     y_must_top = -1.66 - 0.13 * (ax ** 1.65) + 0.10 * nz
-    y_must_bot = -2.36 - 0.15 * (ax ** 1.60)
-    must_lat = 1.0 - _smoothstep(2.05, 3.35, ax)
-    must_y = _smoothstep(y_must_bot - 0.24, y_must_bot + 0.18, y) * (
-        1.0 - _smoothstep(y_must_top - 0.30, y_must_top + 0.34, y)
+    y_must_bot = -2.48 - 0.15 * (ax ** 1.60)
+    must_lat = 1.0 - _smoothstep(2.15, 3.45, ax)
+    must_y = _smoothstep(y_must_bot - 0.26, y_must_bot + 0.18, y) * (
+        1.0 - _smoothstep(y_must_top - 0.32, y_must_top + 0.36, y)
     )
-    phil_dip = 1.0 - 0.24 * np.exp(-((x / 0.52) ** 2))
+    phil_dip = 1.0 - 0.18 * np.exp(-((x / 0.52) ** 2))
     mustache_env = np.clip(must_lat * must_y * _smoothstep(8.2, 9.8, z) * phil_dip, 0.0, 1.0)
 
     if mode == "goatee":
@@ -1984,15 +2169,21 @@ def _beard_density_field(
         * 0.62
     )
 
-    # Keep mouth opening clean while allowing soul patch right under lower lip
-    mouth_excl = 1.0 - (
-        (1.0 - _smoothstep(2.40, 3.25, ax))
-        * _smoothstep(-4.85, -4.25, y)
-        * (1.0 - _smoothstep(-2.30, -1.65, y))
+    # Curved lower-lip clearance arc following ICT's real lower vermilion + feathered soul patch
+    y_llip_clear = -4.64 + 0.17 * (ax ** 2)
+    llip_excl = 1.0 - (
+        (1.0 - _smoothstep(2.25, 3.15, ax))
+        * _smoothstep(y_llip_clear - 0.34, y_llip_clear - 0.02, y)
+        * (1.0 - _smoothstep(-2.45, -1.85, y))
+    )
+    soul_patch = (
+        0.88
+        * np.exp(-(((x / 0.72) ** 2) + (((y + 5.06) / 0.56) ** 2)))
+        * (1.0 - _smoothstep(-4.84, -4.58, y))
     )
     side_fade = 1.0 - _smoothstep(6.95, 7.65, ax)
-    base_jaw = cheek_fade * mouth_excl * mandible_clip * side_fade
-    lower_env = np.clip(np.maximum(base_jaw, sideburn_bridge) * lip_dip * not_ear, 0.0, 1.0)
+    base_lower = np.maximum(cheek_fade * llip_excl * mandible_clip * side_fade, sideburn_bridge) * lip_dip
+    lower_env = np.clip(np.maximum(base_lower, soul_patch * mandible_clip) * not_ear, 0.0, 1.0)
     return mustache_env, lower_env
 
 
@@ -2007,8 +2198,9 @@ def _generate_stubble_underlays() -> None:
 
     x, y, z = xyz[..., 0], xyz[..., 1], xyz[..., 2]
 
-    # Strict zero-spill guards off lip vermilion & cheek_ref (J-curve already clears cheek_ref!)
-    lip_guard = 1.0 - np.clip(_gaussian_blur(lips_2k, 3.2) * 2.2, 0.0, 1.0)
+    # Soft feathered zero-spill guards off lip vermilion & cheek_ref (no crisp pale lower-lip collar!)
+    lip_guard = 1.0 - np.clip(_gaussian_blur(lips_2k, 11.0) * 1.55, 0.0, 1.0)
+    lip_guard[lips_2k > 0.35] = 0.0
     cheek_guard = 1.0 - np.clip(_gaussian_blur(cheek_2k, 8.0) * 4.0, 0.0, 1.0)
     cheek_guard[cheek_2k > 0.004] = 0.0
 
@@ -2037,10 +2229,10 @@ def _generate_stubble_underlays() -> None:
     full_env = np.maximum(must_full, low_full)
     goatee_env = np.maximum(must_goa, low_goa)
 
-    # Extra smooth organic feathering along cheek-line & neck fades
-    stubble_light = np.clip(_gaussian_blur(full_env, 5.0) * whisker_light * valid * lip_guard * cheek_guard * 0.96, 0.0, 1.0)
-    stubble_full = np.clip(_gaussian_blur(full_env, 5.0) * whisker_dense * valid * lip_guard * cheek_guard, 0.0, 1.0)
-    stubble_goatee = np.clip(_gaussian_blur(goatee_env, 4.5) * whisker_dense * valid * lip_guard * cheek_guard, 0.0, 1.0)
+    # Extra smooth organic feathering along cheek-line & neck fades (silky even beard shadow)
+    stubble_light = np.clip(_gaussian_blur(full_env, 8.5) * whisker_light * valid * lip_guard * cheek_guard * 0.92, 0.0, 1.0)
+    stubble_full = np.clip(_gaussian_blur(full_env, 8.5) * whisker_dense * valid * lip_guard * cheek_guard, 0.0, 1.0)
+    stubble_goatee = np.clip(_gaussian_blur(goatee_env, 7.5) * whisker_dense * valid * lip_guard * cheek_guard, 0.0, 1.0)
 
     for fn, arr in (
         ("stubble_light.png", stubble_light),
@@ -2052,73 +2244,480 @@ def _generate_stubble_underlays() -> None:
         print(f"    {fn}: max={arr.max():.2f}, cheek_ref_max={leak:.5f}")
 
 
-def _extract_subdivided_beard_shell(
+def _rasterize_patch_xyz_uv(
+    verts_3d: np.ndarray,
+    faces: np.ndarray,
+    uv_01: np.ndarray,
+    res: int = 256,
+) -> Tuple[np.ndarray, np.ndarray]:
+    """Fast pure-NumPy barycentric rasterizer of patch 3D coords onto a UV grid (bottom-up V=0..1)."""
+    xyz_map = np.zeros((res, res, 3), dtype=np.float32)
+    valid_map = np.zeros((res, res), dtype=np.float32)
+    px = uv_01[:, 0] * (res - 1)
+    py = uv_01[:, 1] * (res - 1)
+
+    for tri in faces:
+        i0, i1, i2 = int(tri[0]), int(tri[1]), int(tri[2])
+        ax, ay = float(px[i0]), float(py[i0])
+        bx, by = float(px[i1]), float(py[i1])
+        cx, cy = float(px[i2]), float(py[i2])
+        x0 = max(0, int(math.floor(min(ax, bx, cx))))
+        x1 = min(res - 1, int(math.ceil(max(ax, bx, cx))))
+        y0 = max(0, int(math.floor(min(ay, by, cy))))
+        y1 = min(res - 1, int(math.ceil(max(ay, by, cy))))
+        if x1 < x0 or y1 < y0:
+            continue
+        denom = (by - cy) * (ax - cx) + (cx - bx) * (ay - cy)
+        if abs(denom) < 1e-6:
+            continue
+        yy, xx = np.mgrid[y0 : y1 + 1, x0 : x1 + 1].astype(np.float32)
+        l1 = ((by - cy) * (xx - cx) + (cx - bx) * (yy - cy)) / denom
+        l2 = ((cy - ay) * (xx - cx) + (ax - cx) * (yy - cy)) / denom
+        l3 = 1.0 - l1 - l2
+        inside = (l1 >= -0.02) & (l2 >= -0.02) & (l3 >= -0.02)
+        if not np.any(inside):
+            continue
+        l1c = np.clip(l1[inside], 0.0, 1.0)
+        l2c = np.clip(l2[inside], 0.0, 1.0)
+        l3c = np.clip(l3[inside], 0.0, 1.0)
+        s = np.maximum(l1c + l2c + l3c, 1e-6)
+        p = (
+            (l1c / s)[:, None] * verts_3d[i0]
+            + (l2c / s)[:, None] * verts_3d[i1]
+            + (l3c / s)[:, None] * verts_3d[i2]
+        )
+        xyz_map[y0 : y1 + 1, x0 : x1 + 1][inside] = p.astype(np.float32)
+        valid_map[y0 : y1 + 1, x0 : x1 + 1][inside] = 1.0
+    return xyz_map, valid_map
+
+
+def _stamp_vectorized_bezier_hairs(
+    alpha: np.ndarray,
+    luma: np.ndarray,
+    height: np.ndarray,
+    strand_id: np.ndarray,
+    x0: np.ndarray,
+    y0: np.ndarray,
+    x1: np.ndarray,
+    y1: np.ndarray,
+    x2: np.ndarray,
+    y2: np.ndarray,
+    r_root: np.ndarray,
+    r_tip: np.ndarray,
+    opacity: np.ndarray,
+    lum_r: np.ndarray,
+    lum_t: np.ndarray,
+    s_id: np.ndarray,
+    y_min: int,
+    y_max: int,
+    *,
+    steps: int = 16,
+) -> None:
+    """Stamp thousands of crisp curved tapered individual beard hairs in bottom-up buffers."""
+    h_buf, w_buf = alpha.shape
+    ts = np.linspace(0.0, 1.0, steps, dtype=np.float32)
+    n = len(x0)
+    if n == 0:
+        return
+    # Fast pixel-offset stamp kernel (-2..+2 => 5x5 subpixel anti-aliased dot)
+    offs = np.array([-2, -1, 0, 1, 2], dtype=np.int32)
+    oy_g, ox_g = np.meshgrid(offs, offs, indexing="ij")
+    ox_f = ox_g.ravel().astype(np.float32)
+    oy_f = oy_g.ravel().astype(np.float32)
+
+    for k in range(steps):
+        tk = float(ts[k])
+        omt = 1.0 - tk
+        cx = omt * omt * x0 + 2.0 * omt * tk * x1 + tk * tk * x2
+        cy = omt * omt * y0 + 2.0 * omt * tk * y1 + tk * tk * y2
+        rad = np.maximum(r_root * (1.0 - tk) + r_tip * tk, 0.45)
+        root_env = min(1.0, tk / 0.14)
+        tip_env = max(0.0, 1.0 - tk ** 2.3)
+        op_k = opacity * (0.28 + 0.72 * root_env) * (0.14 + 0.86 * tip_env)
+        lum_k = lum_r * (1.0 - tk) + lum_t * tk
+
+        ix = np.rint(cx).astype(np.int32)
+        iy = np.rint(cy).astype(np.int32)
+        for oi in range(len(ox_f)):
+            dx_i = int(ox_f[oi])
+            dy_i = int(oy_f[oi])
+            px = ix + dx_i
+            py = iy + dy_i
+            valid = (px >= 1) & (px < w_buf - 1) & (py >= y_min) & (py <= y_max)
+            if not np.any(valid):
+                continue
+            pxv = px[valid]
+            pyv = py[valid]
+            dist = np.hypot(pxv.astype(np.float32) - cx[valid], pyv.astype(np.float32) - cy[valid])
+            prof = np.clip(1.0 - dist / (rad[valid] + 0.65), 0.0, 1.0)
+            cov = prof * prof * (3.0 - 2.0 * prof)
+            a_st = cov * op_k[valid]
+            keep = a_st > 0.015
+            if not np.any(keep):
+                continue
+            pxk = pxv[keep]
+            pyk = pyv[keep]
+            ak = a_st[keep]
+            lk = lum_k[valid][keep]
+            idk = s_id[valid][keep]
+            hk = cov[keep] * (0.45 + 0.55 * op_k[valid][keep])
+
+            old_a = alpha[pyk, pxk]
+            new_a = 1.0 - (1.0 - old_a) * (1.0 - ak)
+            alpha[pyk, pxk] = new_a
+            better = ak >= old_a * 0.55
+            l_blend = luma[pyk, pxk] * (1.0 - ak * 0.76) + lk * (ak * 0.76)
+            luma[pyk, pxk] = np.where(better, l_blend, luma[pyk, pxk])
+            height[pyk, pxk] = np.maximum(height[pyk, pxk], hk)
+            strand_id[pyk, pxk] = np.where(better, idk, strand_id[pyk, pxk])
+
+
+def _extract_subdivided_patch(
     v_neutral: np.ndarray,
     skin_normals: np.ndarray,
-    domain_tris: np.ndarray,
-    density_vals: np.ndarray,
+    tris: np.ndarray,
     *,
-    min_density: float = 0.06,
-    base_off_cm: float = 0.03,
-    peak_off_cm: float = 0.11,
-    is_full: bool = False,
+    levels: int = 1,
 ) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Extract & 1-level subdivide a continuous conforming beard shell with feathered Strip-0 UVs."""
-    tri_d = density_vals[domain_tris].mean(axis=1)
-    kept = domain_tris[tri_d > min_density]
-    if len(kept) == 0:
-        return np.zeros((0, 3), dtype=np.float64), np.zeros((0, 3), dtype=np.int32), np.zeros((0, 2), dtype=np.float32)
+    """Extract & midpoint-subdivide a smooth conforming facial skin patch."""
+    uniq_v, inv = np.unique(tris.ravel(), return_inverse=True)
+    cur_f = inv.reshape(-1, 3).astype(np.int32)
+    cur_v = v_neutral[uniq_v].tolist()
+    cur_n = skin_normals[uniq_v].tolist()
 
-    uniq_v, inv = np.unique(kept.ravel(), return_inverse=True)
-    local_f = inv.reshape(-1, 3).astype(np.int32)
-    local_v = v_neutral[uniq_v].copy()
-    local_n = skin_normals[uniq_v].copy()
-    local_d = np.clip(density_vals[uniq_v], 0.0, 1.0).astype(np.float64)
+    for _ in range(levels):
+        edge_mid: Dict[Tuple[int, int], int] = {}
 
-    # 1-level midpoint triangle subdivision (pure NumPy, smooths contours & preserves exact boundaries!)
-    edge_mid: Dict[Tuple[int, int], int] = {}
-    new_v = local_v.tolist()
-    new_n = local_n.tolist()
-    new_d = local_d.tolist()
-
-    def _get_mid(a: int, b: int) -> int:
-        key = (a, b) if a < b else (b, a)
-        mi = edge_mid.get(key)
-        if mi is not None:
+        def _mid(a: int, b: int) -> int:
+            key = (a, b) if a < b else (b, a)
+            mi = edge_mid.get(key)
+            if mi is not None:
+                return mi
+            mi = len(cur_v)
+            edge_mid[key] = mi
+            cur_v.append([
+                0.5 * (cur_v[a][0] + cur_v[b][0]),
+                0.5 * (cur_v[a][1] + cur_v[b][1]),
+                0.5 * (cur_v[a][2] + cur_v[b][2]),
+            ])
+            nx_m = cur_n[a][0] + cur_n[b][0]
+            ny_m = cur_n[a][1] + cur_n[b][1]
+            nz_m = cur_n[a][2] + cur_n[b][2]
+            inv_n = 1.0 / max(math.sqrt(nx_m * nx_m + ny_m * ny_m + nz_m * nz_m), 1e-8)
+            cur_n.append([nx_m * inv_n, ny_m * inv_n, nz_m * inv_n])
             return mi
-        mi = len(new_v)
-        edge_mid[key] = mi
-        new_v.append(((local_v[a] + local_v[b]) * 0.5).tolist())
-        nm = local_n[a] + local_n[b]
-        nml = float(np.linalg.norm(nm))
-        new_n.append((nm / max(nml, 1e-8)).tolist())
-        new_d.append(float(0.5 * (local_d[a] + local_d[b])))
-        return mi
 
-    sub_f = []
-    for tri in local_f:
-        a, b, c = int(tri[0]), int(tri[1]), int(tri[2])
-        ab, bc, ca = _get_mid(a, b), _get_mid(b, c), _get_mid(c, a)
-        sub_f.extend([[a, ab, ca], [ab, b, bc], [ca, bc, c], [ab, bc, ca]])
+        next_f = []
+        for tri in cur_f:
+            a, b, c = int(tri[0]), int(tri[1]), int(tri[2])
+            ab, bc, ca = _mid(a, b), _mid(b, c), _mid(c, a)
+            next_f.extend([[a, ab, ca], [ab, b, bc], [ca, bc, c], [ab, bc, ca]])
+        cur_f = np.asarray(next_f, dtype=np.int32)
 
-    sv = np.asarray(new_v, dtype=np.float64)
-    sn = np.asarray(new_n, dtype=np.float64)
-    sd = np.asarray(new_d, dtype=np.float64)
-    sf = np.asarray(sub_f, dtype=np.int32)
+    return (
+        np.asarray(cur_v, dtype=np.float64),
+        np.asarray(cur_n, dtype=np.float64),
+        cur_f,
+    )
 
-    # Sculpted thickness: outer perimeter hugs tight (base_off_cm), interior lifts smoothly
-    chin_full = 1.0
-    if is_full:
-        chin_full = 0.65 + 0.55 * _smoothstep(-4.8, -7.8, sv[:, 1]) * (1.0 - _smoothstep(1.8, 4.6, np.abs(sv[:, 0])))
-    off = base_off_cm + (peak_off_cm - base_off_cm) * (sd ** 0.9) * chin_full
-    sv_out = sv + sn * off[:, None]
 
-    # Map U smoothly across jaw width & V=0.02..0.64 (short/goatee) or 0.78 (full) proportional to d_edge
-    u = 0.038 + 0.175 * (0.5 + 0.46 * np.sin(sv[:, 0] * 0.92 + sv[:, 1] * 0.10))
-    v_span = 0.76 if is_full else 0.62
-    v = 0.02 + v_span * (np.clip(sd, 0.0, 1.0) ** 0.78)
-    uv = np.stack([u, v], axis=-1).astype(np.float32)
-    return sv_out, sf, uv
+def _mustache_and_lower_beard_density(
+    x: np.ndarray,
+    y: np.ndarray,
+    z: np.ndarray,
+    mode: str,
+    edge_noise: Optional[np.ndarray] = None,
+) -> Tuple[np.ndarray, np.ndarray]:
+    """Smooth high-resolution anatomical beard growth density for individual-hair placement.
+
+    Mustache fills naturally below the nostrils/philtrum and tapers softly around mouth corners
+    (zero thin pencil bar, zero Cupid's-bow black triangles). Lower lip & cheek fade smoothly.
+    """
+    ax = np.abs(x)
+    nz = 0.0 if edge_noise is None else edge_noise
+
+    # Mandibular neckline hugging jaw underside (no vertical throat bib!)
+    jaw_bot_y = -8.45 + 0.115 * (ax ** 2)
+    jaw_back_z = 6.45 - 0.56 * ax
+    mandible_clip = _smoothstep(jaw_bot_y - 0.60, jaw_bot_y + 0.70, y) * _smoothstep(jaw_back_z - 0.90, jaw_back_z + 0.70, z)
+    not_ear = 1.0 - _smoothstep(6.95, 7.55, ax) * (1.0 - _smoothstep(3.2, 4.8, z))
+
+    # Full soft natural mustache hugging from just under nose/philtrum down to upper lip border
+    y_up_lip = -2.46 - 0.16 * (ax ** 1.65)
+    y_m_top = -1.42 - 0.16 * (ax ** 1.50) + 0.08 * nz
+    must_lat = 1.0 - _smoothstep(2.25, 3.60, ax)
+    must_y = _smoothstep(y_up_lip - 0.08, y_up_lip + 0.34, y) * (1.0 - _smoothstep(y_m_top - 0.42, y_m_top + 0.28, y))
+    # Gentle natural dip in philtrum center (never hard cutout!)
+    phil_soft = 1.0 - 0.22 * np.exp(-((x / 0.46) ** 2))
+    must_env = np.clip(must_lat * must_y * _smoothstep(8.2, 9.7, z) * phil_soft, 0.0, 1.0)
+
+    if mode == "goatee":
+        chin_r = np.hypot(x / 2.25, (y + 6.45) / 1.75)
+        chin_env = 1.0 - _smoothstep(0.58, 1.08, chin_r + 0.06 * nz)
+        soul_env = np.exp(-(((x / 0.90) ** 2) + (((y + 4.92) / 0.68) ** 2))) * _smoothstep(-4.48, -4.80, y)
+        conn_x = 2.86 + 0.26 * np.exp(-(((y + 3.55) / 1.35) ** 2))
+        conn_env = (
+            0.78
+            * np.exp(-(((ax - conn_x) / 0.40) ** 2))
+            * _smoothstep(-5.85, -4.65, y)
+            * (1.0 - _smoothstep(-2.40, -1.80, y))
+        )
+        low_env = np.clip(
+            np.maximum(chin_env, np.maximum(soul_env * 0.92, conn_env))
+            * mandible_clip
+            * _smoothstep(6.2, 8.2, z),
+            0.0,
+            1.0,
+        )
+        return must_env, low_env
+
+    # Full / short beard: smooth concave J-curve clearing cheek_ref, natural soft soul patch
+    cheek_y_lim = (
+        -3.20
+        + 1.15 * _smoothstep(3.5, 5.6, ax)
+        + 4.20 * _smoothstep(5.2, 7.2, ax)
+        + 0.28 * nz
+    )
+    cheek_fade = 1.0 - _smoothstep(cheek_y_lim - 1.65, cheek_y_lim + 0.55, y)
+    # Soft bare-skin dip flanking soul patch (gentle gradient, zero square cutout!)
+    lip_dip = 1.0 - 0.48 * np.exp(-((((ax - 1.65) / 0.88) ** 2) + (((y + 4.85) / 0.68) ** 2)))
+    # Sideburn bridge smoothly rising toward preauricular temple hair
+    sideburn = (
+        _smoothstep(5.60, 6.45, ax)
+        * (1.0 - _smoothstep(6.85, 7.40, ax))
+        * _smoothstep(2.0, 3.4, z)
+        * (1.0 - _smoothstep(4.6, 5.9, z))
+        * _smoothstep(-2.4, -0.1, y)
+        * (1.0 - _smoothstep(1.9, 3.5, y))
+        * 0.72
+    )
+    # Curved lower-lip clearance arc following ICT's real lower vermilion + feathered soul patch
+    y_llip_clear = -4.64 + 0.17 * (ax ** 2)
+    llip_excl = 1.0 - (
+        (1.0 - _smoothstep(2.25, 3.15, ax))
+        * _smoothstep(y_llip_clear - 0.34, y_llip_clear - 0.02, y)
+        * (1.0 - _smoothstep(-2.45, -1.85, y))
+    )
+    soul_patch = (
+        0.88
+        * np.exp(-(((x / 0.72) ** 2) + (((y + 5.06) / 0.56) ** 2)))
+        * (1.0 - _smoothstep(-4.84, -4.58, y))
+    )
+    side_fade = 1.0 - _smoothstep(6.95, 7.65, ax)
+    base_lower = np.maximum(cheek_fade * llip_excl * mandible_clip * side_fade, sideburn) * lip_dip
+    low_env = np.clip(np.maximum(base_lower, soul_patch * mandible_clip) * not_ear, 0.0, 1.0)
+    return must_env, low_env
+
+
+def _generate_style_beard_textures(
+    style_name: str,
+    low_xyz_uv: Tuple[np.ndarray, np.ndarray, np.ndarray],
+    up_xyz_uv: Tuple[np.ndarray, np.ndarray, np.ndarray],
+    *,
+    seed: int = 9101,
+    size: int = TEX_SIZE,
+) -> None:
+    """Paint 6,000-11,000 crisp curved individual beard hairs onto 1024x1024 bottom-up RGBA atlas.
+
+    Island Layout (bottom-up V in [0..1], zero overlap):
+      - Lower jaw Layer 0: U in [0.02..0.98], V in [0.02..0.38]
+      - Lower jaw Layer 1: U in [0.02..0.98], V in [0.40..0.76]
+      - Upper lip Layer 0: U in [0.04..0.48], V in [0.79..0.98]
+      - Upper lip Layer 1: U in [0.52..0.96], V in [0.79..0.98]
+    """
+    rng = np.random.default_rng(seed)
+    mode = "goatee" if style_name == "beard_goatee" else "full"
+    is_full = style_name == "beard_full"
+    is_goatee = style_name == "beard_goatee"
+
+    low_v, low_f, low_uv_l0 = low_xyz_uv
+    up_v, up_f, up_uv_l0 = up_xyz_uv
+
+    # Rasterize patch 3D coordinates directly into 256x256 UV maps for pixel-exact lip/cheek alignment!
+    r_lo = 256
+    low_xyz_256, low_val_256 = _rasterize_patch_xyz_uv(low_v, low_f, low_uv_l0, res=r_lo)
+    up_xyz_256, up_val_256 = _rasterize_patch_xyz_uv(up_v, up_f, up_uv_l0, res=r_lo)
+
+    # Organic breakup noise for natural growth edges
+    n_e = _gaussian_blur(rng.standard_normal((r_lo // 4, r_lo // 4)).astype(np.float32), 2.0)
+    n_e = _resize_bilinear(n_e, r_lo, r_lo)
+    n_e = np.clip(n_e / max(float(n_e.std()), 1e-4), -2.0, 2.0) * 0.45
+
+    _, low_d_256 = _mustache_and_lower_beard_density(
+        low_xyz_256[..., 0], low_xyz_256[..., 1], low_xyz_256[..., 2], mode, edge_noise=n_e
+    )
+    low_interior = _smoothstep(0.55, 0.96, _gaussian_blur(low_val_256, 2.2))
+    low_d_256 *= low_interior
+    low_d_256 = _gaussian_blur(low_d_256, 1.5)
+
+    up_d_256, _ = _mustache_and_lower_beard_density(
+        up_xyz_256[..., 0], up_xyz_256[..., 1], up_xyz_256[..., 2], mode, edge_noise=n_e
+    )
+    up_interior = _smoothstep(0.50, 0.95, _gaussian_blur(up_val_256, 1.6))
+    up_d_256 *= up_interior
+    up_d_256 = _gaussian_blur(up_d_256, 1.2)
+
+    alpha = np.zeros((size, size), dtype=np.float32)
+    luma = np.full((size, size), 0.52, dtype=np.float32)
+    height = np.zeros((size, size), dtype=np.float32)
+    strand_id = np.full((size, size), 0.50, dtype=np.float32)
+
+    # Upsample density masks to full 1024x1024 for subtle root shadow under individual whiskers
+    low_d_hi = _resize_bilinear(low_d_256, size, size)
+    up_d_hi = _resize_bilinear(up_d_256, size, size)
+
+    def _paint_island_hairs(
+        d_hi: np.ndarray,
+        xyz_256: np.ndarray,
+        src_u0: float,
+        src_u1: float,
+        src_v0: float,
+        src_v1: float,
+        dst_u0: float,
+        dst_u1: float,
+        dst_v0: float,
+        dst_v1: float,
+        n_hairs: int,
+        len_px_lo: float,
+        len_px_hi: float,
+        r_root_lo: float,
+        r_root_hi: float,
+        op_lo: float,
+        op_hi: float,
+        is_mustache: bool,
+        is_top_layer: bool,
+        bed_alpha: float,
+    ) -> None:
+        # Ultra-subtle feathered root bed (only inside high-density core, fades softly to 0 at margins)
+        y_dst0 = int(round(dst_v0 * (size - 1)))
+        y_dst1 = int(round(dst_v1 * (size - 1)))
+        x_dst0 = int(round(dst_u0 * (size - 1)))
+        x_dst1 = int(round(dst_u1 * (size - 1)))
+        y_src0 = int(round(src_v0 * (size - 1)))
+        y_src1 = int(round(src_v1 * (size - 1)))
+        x_src0 = int(round(src_u0 * (size - 1)))
+        x_src1 = int(round(src_u1 * (size - 1)))
+
+        d_crop = d_hi[y_src0 : y_src1 + 1, x_src0 : x_src1 + 1]
+        dh, dw = y_dst1 - y_dst0 + 1, x_dst1 - x_dst0 + 1
+        d_res = _resize_bilinear(d_crop, dh, dw) if d_crop.shape != (dh, dw) else d_crop
+        if bed_alpha > 0.0:
+            bed = np.clip((d_res - 0.18) / 0.82, 0.0, 1.0) ** 1.35 * bed_alpha
+            alpha[y_dst0 : y_dst1 + 1, x_dst0 : x_dst1 + 1] = np.maximum(
+                alpha[y_dst0 : y_dst1 + 1, x_dst0 : x_dst1 + 1], bed
+            )
+            luma[y_dst0 : y_dst1 + 1, x_dst0 : x_dst1 + 1] = np.where(bed > 0.01, 0.44, luma[y_dst0 : y_dst1 + 1, x_dst0 : x_dst1 + 1])
+            height[y_dst0 : y_dst1 + 1, x_dst0 : x_dst1 + 1] = np.maximum(height[y_dst0 : y_dst1 + 1, x_dst0 : x_dst1 + 1], bed * 0.22)
+
+        # Rejection-sample hair roots proportional to local density
+        cand_n = int(n_hairs * 4.2)
+        ru = rng.uniform(0.01, 0.99, size=cand_n).astype(np.float32)
+        rv = rng.uniform(0.01, 0.99, size=cand_n).astype(np.float32)
+        di = np.clip((rv * (dh - 1)).astype(np.int32), 0, dh - 1)
+        dj = np.clip((ru * (dw - 1)).astype(np.int32), 0, dw - 1)
+        d_at = d_res[di, dj]
+        prob = np.clip(d_at ** 0.85, 0.0, 1.0)
+        accept = rng.random(size=cand_n) < prob
+        idx = np.nonzero(accept)[0][:n_hairs]
+        if len(idx) == 0:
+            return
+
+        ru_a = ru[idx]
+        rv_a = rv[idx]
+        da = d_at[idx]
+        x0 = x_dst0 + ru_a * (dw - 1)
+        y0 = y_dst0 + rv_a * (dh - 1)
+
+        # Look up exact 3D X coordinate to drive natural outward mustache / jaw sweep!
+        xs_256 = np.clip(((src_u0 + ru_a * (src_u1 - src_u0)) * (r_lo - 1)).astype(np.int32), 0, r_lo - 1)
+        ys_256 = np.clip(((src_v0 + rv_a * (src_v1 - src_v0)) * (r_lo - 1)).astype(np.int32), 0, r_lo - 1)
+        wx = xyz_256[ys_256, xs_256, 0]
+
+        nh = len(idx)
+        # Hair grows shorter & finer along fade edge (da small) and lush/longer in jaw/chin core
+        h_len = rng.uniform(len_px_lo, len_px_hi, size=nh).astype(np.float32) * (0.50 + 0.50 * da)
+        jitter_ang = rng.uniform(-0.22, 0.22, size=nh).astype(np.float32)
+        if is_mustache:
+            # Mustache sweeps outward & downward smoothly from philtrum toward mouth corners
+            sgn = np.where(wx >= 0.0, 1.0, -1.0).astype(np.float32)
+            out_w = np.clip(np.abs(wx) / 2.2, 0.0, 1.0)
+            dx = sgn * h_len * (0.28 + 0.48 * out_w) + rng.uniform(-2.0, 2.0, size=nh).astype(np.float32)
+            dy = -h_len * (0.85 - 0.14 * out_w)
+            curl_x = sgn * rng.uniform(0.5, 2.4, size=nh).astype(np.float32)
+            curl_y = rng.uniform(-1.5, 1.2, size=nh).astype(np.float32)
+        else:
+            # Beard hairs flow downward and subtly rearward/outward along jaw contour
+            sgn = np.where(wx >= 0.0, 1.0, -1.0).astype(np.float32)
+            lat_f = np.clip((np.abs(wx) - 2.0) / 5.0, 0.0, 1.0)
+            dx = sgn * h_len * (0.14 * lat_f) + np.sin(jitter_ang) * h_len * 0.45
+            dy = -h_len * (0.94 - 0.08 * lat_f)
+            curl_x = rng.uniform(-3.0, 3.0, size=nh).astype(np.float32) + sgn * lat_f * 1.4
+            curl_y = rng.uniform(-2.0, 2.0, size=nh).astype(np.float32)
+
+        x1 = x0 + dx * 0.52 + curl_x * 0.65
+        y1 = y0 + dy * 0.48 + curl_y * 0.50
+        x2 = x0 + dx + curl_x * 0.25
+        y2 = y0 + dy + curl_y * 0.25
+
+        r_root = rng.uniform(r_root_lo, r_root_hi, size=nh).astype(np.float32) * (0.72 + 0.28 * da)
+        r_tip = r_root * rng.uniform(0.28, 0.48, size=nh).astype(np.float32)
+        op = rng.uniform(op_lo, op_hi, size=nh).astype(np.float32) * (0.58 + 0.42 * da) * (0.96 if is_top_layer else 0.88)
+        lum_r = rng.uniform(0.30, 0.56, size=nh).astype(np.float32)
+        lum_t = np.clip(lum_r + rng.uniform(0.08, 0.26, size=nh).astype(np.float32), 0.34, 0.88)
+        sid = rng.uniform(0.05, 0.95, size=nh).astype(np.float32)
+
+        _stamp_vectorized_bezier_hairs(
+            alpha, luma, height, strand_id,
+            x0, y0, x1, y1, x2, y2,
+            r_root, r_tip, op, lum_r, lum_t, sid,
+            y_min=y_dst0 + 2, y_max=y_dst1 - 2,
+            steps=14,
+        )
+
+    if is_goatee:
+        n_low_0, n_low_1, n_up_0, n_up_1 = 2800, 2200, 950, 750
+        l_lo, l_hi, r_lo_w, r_hi_w, bed_a = 10.0, 22.0, 0.72, 1.15, 0.16
+    elif is_full:
+        n_low_0, n_low_1, n_up_0, n_up_1 = 5600, 4400, 1450, 1150
+        l_lo, l_hi, r_lo_w, r_hi_w, bed_a = 16.0, 34.0, 0.82, 1.32, 0.32
+    else:  # beard_short
+        n_low_0, n_low_1, n_up_0, n_up_1 = 4400, 3400, 1150, 900
+        l_lo, l_hi, r_lo_w, r_hi_w, bed_a = 8.0, 18.0, 0.68, 1.10, 0.15
+
+    # Paint Lower Jaw Layer 0 & Layer 1
+    _paint_island_hairs(low_d_hi, low_xyz_256, 0.02, 0.98, 0.02, 0.38, 0.02, 0.98, 0.02, 0.38,
+                        n_low_0, l_lo, l_hi, r_lo_w, r_hi_w, 0.56, 0.92, False, False, bed_a)
+    _paint_island_hairs(low_d_hi, low_xyz_256, 0.02, 0.98, 0.02, 0.38, 0.02, 0.98, 0.40, 0.76,
+                        n_low_1, l_lo * 1.12, l_hi * 1.15, r_lo_w * 0.90, r_hi_w * 0.95, 0.58, 0.94, False, True, bed_a * 0.55)
+    # Paint Upper Lip Mustache Layer 0 & Layer 1
+    _paint_island_hairs(up_d_hi, up_xyz_256, 0.04, 0.48, 0.79, 0.98, 0.04, 0.48, 0.79, 0.98,
+                        n_up_0, 9.0 if not is_full else 13.0, 19.0 if not is_full else 26.0, 0.65, 1.05, 0.56, 0.92, True, False, bed_a * 0.75)
+    _paint_island_hairs(up_d_hi, up_xyz_256, 0.04, 0.48, 0.79, 0.98, 0.52, 0.96, 0.79, 0.98,
+                        n_up_1, 10.0 if not is_full else 14.0, 20.0 if not is_full else 28.0, 0.60, 0.98, 0.58, 0.94, True, True, bed_a * 0.38)
+
+    # Normal map (bottom-up: row+1 is +Y OpenGL!)
+    h_sm = _gaussian_blur(height, 0.65)
+    gx = np.zeros_like(h_sm)
+    gy = np.zeros_like(h_sm)
+    gx[:, 1:-1] = (h_sm[:, 2:] - h_sm[:, :-2]) * 0.5
+    gy[1:-1, :] = (h_sm[2:, :] - h_sm[:-2, :]) * 0.5
+    nx = -gx * 8.0
+    ny = -gy * 8.0
+    nz = np.ones_like(h_sm)
+    inv_l = 1.0 / np.maximum(np.sqrt(nx * nx + ny * ny + nz * nz), 1e-8)
+    norm_rgb = np.stack([nx * inv_l, ny * inv_l, nz * inv_l], axis=-1) * 0.5 + 0.5
+
+    # Matte 3-channel RGB roughness (R=strand_var, G=roughness, B=shift jitter std > 18)
+    rough_g = np.clip(0.78 - 0.10 * (luma - 0.52), 0.66, 0.88)
+    shift_jit = _build_shift_jitter_rgb(luma, rough_g, size, seed=seed + 53, vertical_freq=92.0)
+    shift_b = np.clip(0.35 * (0.50 + (strand_id - 0.50) * 0.80) + 0.65 * shift_jit[..., 2], 0.05, 0.95)
+    rough_rgb = np.stack([shift_jit[..., 0], rough_g, shift_b], axis=-1).astype(np.float32)
+
+    # Convert bottom-up arrays -> top-down for _save_png (which flips once internally!)
+    diff_rgba = np.stack([luma, luma, luma, alpha], axis=-1).astype(np.float32)
+    _save_png(OUT_TEX_DIR / f"{style_name}_diffuse.png", np.flipud(diff_rgba), mode="RGBA")
+    _save_png(OUT_TEX_DIR / f"{style_name}_normal.png", np.flipud(norm_rgb), mode="RGB")
+    _save_png(OUT_TEX_DIR / f"{style_name}_roughness.png", np.flipud(rough_rgb), mode="RGB")
 
 
 def _build_beard_cards_style(
@@ -2131,284 +2730,70 @@ def _build_beard_cards_style(
     *,
     seed: int = 9001,
 ) -> None:
-    """Two-layer domain-split beard: skin-showing feathered Strip-0 shell + fine flowing whisker cards."""
+    """Oversized smooth double-layer (triple on full) domain-split beard mesh + individual-hair RGBA atlas."""
     t0 = time.perf_counter()
     v_neutral = ict["v_neutral"]
-    all_outer_tris = ict["all_outer_tris"]
     upper_tris = ict["upper_beard_tris"]
     lower_tris = ict["lower_beard_tris"]
     jaw_delta = ict["jaw_open_delta"]
-    rng = np.random.default_rng(seed)
-
-    strip_full = (0.265, 0.485)
-    strip_fine = (0.515, 0.735)
-    strip_fade = (0.765, 0.985)
-
-    is_short = style_name == "beard_short"
-    is_goatee = style_name == "beard_goatee"
     is_full = style_name == "beard_full"
-    mode = "goatee" if is_goatee else "full"
 
-    # Evaluate shared anatomical mandible + J-curve + lip-dip density field
-    must_d, low_d = _beard_density_field(v_neutral[:, 0], v_neutral[:, 1], v_neutral[:, 2], mode)
+    # Extract smooth 1-level-subdivided oversized patches (NO visible mesh border touches any hair!)
+    up_v, up_n, up_f = _extract_subdivided_patch(v_neutral, skin_normals, upper_tris, levels=1)
+    low_v, low_n, low_f = _extract_subdivided_patch(v_neutral, skin_normals, lower_tris, levels=1)
 
-    # --- Sub-layer A: Translucent skin-showing subdivided conforming shell (NO neck bib, NO solid patch!) ---
-    if is_full:
-        u_sh_v, u_sh_f, u_sh_uv = _extract_subdivided_beard_shell(
-            v_neutral, skin_normals, upper_tris, must_d, min_density=0.09, base_off_cm=0.022, peak_off_cm=0.14, is_full=False
-        )
-        l_sh_v, l_sh_f, l_sh_uv = _extract_subdivided_beard_shell(
-            v_neutral, skin_normals, lower_tris, low_d, min_density=0.09, base_off_cm=0.025, peak_off_cm=0.34, is_full=True
-        )
-    elif is_goatee:
-        u_sh_v, u_sh_f, u_sh_uv = _extract_subdivided_beard_shell(
-            v_neutral, skin_normals, upper_tris, must_d, min_density=0.10, base_off_cm=0.018, peak_off_cm=0.070, is_full=False
-        )
-        l_sh_v, l_sh_f, l_sh_uv = _extract_subdivided_beard_shell(
-            v_neutral, skin_normals, lower_tris, low_d, min_density=0.10, base_off_cm=0.018, peak_off_cm=0.075, is_full=False
-        )
-    else:
-        u_sh_v, u_sh_f, u_sh_uv = _extract_subdivided_beard_shell(
-            v_neutral, skin_normals, upper_tris, must_d, min_density=0.10, base_off_cm=0.018, peak_off_cm=0.065, is_full=False
-        )
-        l_sh_v, l_sh_f, l_sh_uv = _extract_subdivided_beard_shell(
-            v_neutral, skin_normals, lower_tris, low_d, min_density=0.10, base_off_cm=0.018, peak_off_cm=0.065, is_full=False
-        )
+    # Deterministic continuous UV mapping (OpenGL bottom-up V in [0..1]):
+    #  Lower jaw L0: U [0.02..0.98], V [0.02..0.38] | L1(+L2): V [0.40..0.76]
+    #  Upper lip L0: U [0.04..0.48], V [0.79..0.98] | L1: U [0.52..0.96], V [0.79..0.98]
+    def _low_uv(pts: np.ndarray, v0: float, v1: float) -> np.ndarray:
+        az = np.arctan2(pts[:, 0], np.maximum(pts[:, 2] - 2.0, 0.25))
+        u = np.clip(0.02 + 0.96 * ((az / 1.48) * 0.5 + 0.5), 0.02, 0.98)
+        v = np.clip(v0 + (v1 - v0) * ((pts[:, 1] - (-10.2)) / (2.6 - (-10.2))), v0, v1)
+        return np.stack([u, v], axis=-1).astype(np.float32)
 
-    upper_parts: List[Tuple[np.ndarray, np.ndarray, np.ndarray]] = [(u_sh_v, u_sh_f, u_sh_uv)] if len(u_sh_v) > 0 else []
-    lower_parts: List[Tuple[np.ndarray, np.ndarray, np.ndarray]] = [(l_sh_v, l_sh_f, l_sh_uv)] if len(l_sh_v) > 0 else []
+    def _up_uv(pts: np.ndarray, u0: float, u1: float) -> np.ndarray:
+        u = np.clip(u0 + (u1 - u0) * ((pts[:, 0] + 4.4) / 8.8), u0, u1)
+        v = np.clip(0.79 + 0.19 * ((pts[:, 1] - (-2.95)) / (0.15 - (-2.95))), 0.79, 0.98)
+        return np.stack([u, v], axis=-1).astype(np.float32)
 
-    def _keep_lower_point(pt: np.ndarray) -> bool:
-        m_env, l_env = _beard_density_field(
-            np.array([pt[0]]), np.array([pt[1]]), np.array([pt[2]]), mode
-        )
-        return float(l_env[0]) >= (0.20 if is_full else 0.24)
+    up_uv_l0 = _up_uv(up_v, 0.04, 0.48)
+    up_uv_l1 = _up_uv(up_v, 0.52, 0.96)
+    low_uv_l0 = _low_uv(low_v, 0.02, 0.38)
+    low_uv_l1 = _low_uv(low_v, 0.40, 0.76)
 
-    # --- Sub-layer B: Fine directional shingle whisker cards ---
-    # 1. Mustache: 2 neat curved arched rows strictly bound to upper_beard_tris
-    must_rows = (
-        (0.0, 26, 0.48, 0.72, 0.14 if not is_full else 0.20),
-        (-0.28, 24, 0.42, 0.62, 0.16 if not is_full else 0.24),
+    # Generate dedicated 1024x1024 individual-hair-strand textures aligned 1:1 with patch UVs!
+    _generate_style_beard_textures(
+        style_name,
+        (low_v, low_f, low_uv_l0),
+        (up_v, up_f, up_uv_l0),
+        seed=seed,
+        size=TEX_SIZE,
     )
-    for row_i, (y_shift, cols, l_lo, l_hi, lift_tip) in enumerate(must_rows):
-        for ci in range(cols):
-            frac = ((ci + 0.5 * (row_i % 2)) / cols) * 2.0 - 1.0
-            x0 = frac * 2.85 + float(rng.uniform(-0.04, 0.04))
-            y0 = -1.78 - 0.13 * (abs(x0) ** 1.65) + y_shift + float(rng.uniform(-0.03, 0.03))
-            z0 = 12.1 - 0.42 * (abs(frac) ** 1.3)
-            q0, n0, _ = _project_to_skin(np.array([x0, y0, z0]), upper_bvh, upper_tris, skin_normals)
-            if q0[1] > -1.60 or q0[1] < -2.48:
-                continue
-            side_s = 1.0 if x0 >= 0 else -1.0
-            length = float(rng.uniform(l_lo, l_hi)) * (1.20 if is_full else 0.92)
-            steps = 5
-            cl = np.empty((steps, 3), dtype=np.float64)
-            ns = np.empty((steps, 3), dtype=np.float64)
-            ws = np.empty(steps, dtype=np.float64)
-            w_base = float(rng.uniform(0.46, 0.66)) if is_full else float(rng.uniform(0.32, 0.48))
-            for s in range(steps):
-                t = s / (steps - 1)
-                p_try = q0 + np.array([side_s * (0.26 + 0.30 * abs(frac)) * t, -length * 0.72 * t, -0.08 * t])
-                qs, n_s, _ = _project_to_skin(p_try, skin_bvh, all_outer_tris, skin_normals)
-                cl[s] = qs + n_s * (0.035 + (lift_tip - 0.035) * t)
-                ns[s] = n_s
-                ws[s] = w_base * (1.0 - 0.48 * (t ** 1.3))
-            u_rng = strip_fine if abs(frac) < 0.72 else strip_fade
-            upper_parts.append(_build_ribbon_card(cl, ns, ws, u_rng, arch_cm=0.025))
 
-    # 2. Lower beard / goatee distinct anatomical profiles
-    if is_goatee:
-        # ~240 organic vertically-jittered overlapping whisker cards (eliminates horizontal ladder stripes!)
-        row_ys = (-4.95, -5.55, -6.15, -6.75, -7.35)
-        for ri, yr in enumerate(row_ys):
-            half_w = 1.45 if ri == 0 else (2.05 if ri in (1, 2) else 1.75)
-            cols = 34 if ri in (1, 2, 3) else 24
-            for ci in range(cols):
-                frac = ((ci + 0.5 * (ri % 2)) / cols) * 2.0 - 1.0
-                x0 = frac * half_w + float(rng.uniform(-0.10, 0.10))
-                y0 = yr + float(rng.uniform(-0.34, 0.34))
-                q0, n0, _ = _project_to_skin(np.array([x0, y0, 11.2]), lower_bvh, lower_tris, skin_normals)
-                if not _keep_lower_point(q0) or q0[1] > -4.68:
-                    continue
-                length = float(rng.uniform(0.75, 1.22))
-                steps = 5
-                cl = np.empty((steps, 3), dtype=np.float64)
-                ns = np.empty((steps, 3), dtype=np.float64)
-                ws = np.empty(steps, dtype=np.float64)
-                w_base = float(rng.uniform(0.32, 0.54))
-                for s in range(steps):
-                    t = s / (steps - 1)
-                    jaw_y_lim = -8.35 + 0.115 * (q0[0] ** 2)
-                    y_next = max(q0[1] - length * t, jaw_y_lim - 0.10)
-                    p_try = np.array([q0[0] + 0.04 * x0 * t, y_next, q0[2] - 0.14 * (t * t if ri >= 3 else 0.0)])
-                    qs, n_s, _ = _project_to_skin(p_try, skin_bvh, all_outer_tris, skin_normals)
-                    cl[s] = qs + n_s * (0.024 + 0.075 * t)
-                    ns[s] = n_s
-                    ws[s] = w_base * (1.0 - 0.48 * (t ** 1.3))
-                lower_parts.append(_build_ribbon_card(cl, ns, ws, strip_fine if abs(frac) < 0.70 else strip_fade, arch_cm=0.02))
-        for side_s in (-1.0, 1.0):
-            for k in range(20):
-                frac = k / 19.0
-                y0 = -2.55 - frac * 2.95 + float(rng.uniform(-0.18, 0.18))
-                x0 = side_s * (2.84 + 0.24 * math.exp(-(((y0 + 3.55) / 1.35) ** 2))) + float(rng.uniform(-0.08, 0.08))
-                q0, n0, _ = _project_to_skin(np.array([x0, y0, 10.6]), lower_bvh, lower_tris, skin_normals)
-                if not _keep_lower_point(q0):
-                    continue
-                steps = 4
-                cl = np.empty((steps, 3), dtype=np.float64)
-                ns = np.empty((steps, 3), dtype=np.float64)
-                ws = np.empty(steps, dtype=np.float64)
-                w_base = float(rng.uniform(0.30, 0.46))
-                for s in range(steps):
-                    t = s / (steps - 1)
-                    p_try = q0 + np.array([-side_s * 0.08 * t, -0.68 * t, -0.04 * t])
-                    qs, n_s, _ = _project_to_skin(p_try, skin_bvh, all_outer_tris, skin_normals)
-                    cl[s] = qs + n_s * (0.024 + 0.055 * t)
-                    ns[s] = n_s
-                    ws[s] = w_base * (1.0 - 0.46 * t)
-                lower_parts.append(_build_ribbon_card(cl, ns, ws, strip_fade, arch_cm=0.015))
-    elif is_short:
-        # ~450 vertically-jittered overlapping fine whisker cards (zero horizontal stripes, zero neck bib!)
-        n_rows = 6
-        for ri in range(n_rows):
-            rf = ri / max(n_rows - 1, 1)
-            cols = 78
-            for ci in range(cols):
-                ang = (((ci + 0.5 * (ri % 2)) / cols) * 2.0 - 1.0) * 1.38 + float(rng.uniform(-0.018, 0.018))
-                side_s = 1.0 if ang >= 0 else -1.0
-                ax_norm = abs(ang) / 1.38
-                x_est = math.sin(ang) * 7.0
-                ax_est = abs(x_est)
-                y_top = float(-3.35 + 1.15 * _smoothstep(3.6, 5.7, np.array(ax_est)) + 4.10 * _smoothstep(5.3, 7.2, np.array(ax_est)))
-                y_bot = -8.35 + 0.115 * (ax_est ** 2)
-                y0 = y_top - 0.25 - rf * max(y_top - 0.25 - y_bot, 0.8) + float(rng.uniform(-0.32, 0.32))
-                z_est = math.cos(ang) * 9.8 + 1.2 * (1.0 - ax_norm)
-                q0, n0, _ = _project_to_skin(np.array([x_est, y0, z_est]), lower_bvh, lower_tris, skin_normals)
-                if not _keep_lower_point(q0):
-                    continue
-                if abs(q0[0]) > 2.45 and abs(q0[0]) < 5.30 and q0[1] > -1.95:
-                    continue
-                if abs(q0[0]) < 2.85 and q0[1] > -4.68:
-                    continue
-
-                is_fade_row = ri == 0 or (abs(q0[0]) < 2.3 and q0[1] > -5.5)
-                length = float(rng.uniform(0.76, 1.18)) * (0.78 if is_fade_row else 1.0)
-                w_base = float(rng.uniform(0.42, 0.72))
-                steps = 4
-                cl = np.empty((steps, 3), dtype=np.float64)
-                ns = np.empty((steps, 3), dtype=np.float64)
-                ws = np.empty(steps, dtype=np.float64)
-                for s in range(steps):
-                    t = s / (steps - 1)
-                    jaw_y_lim = -8.35 + 0.115 * (q0[0] ** 2)
-                    y_next = max(q0[1] - length * t, jaw_y_lim - 0.12)
-                    p_try = np.array([q0[0] + side_s * 0.05 * t, y_next, q0[2] - 0.08 * t])
-                    qs, n_s, _ = _project_to_skin(p_try, skin_bvh, all_outer_tris, skin_normals)
-                    cl[s] = qs + n_s * (0.024 + 0.068 * t)
-                    ns[s] = n_s
-                    ws[s] = w_base * (1.0 - 0.46 * (t ** 1.35))
-                u_rng = strip_fade if is_fade_row else (strip_fine if (ci + ri) % 3 != 0 else strip_fade)
-                lower_parts.append(_build_ribbon_card(cl, ns, ws, u_rng, arch_cm=0.022))
-
-        # Soft sideburn bridge cards up to Y=+3.4cm meeting swept_medium temple wisps
-        for side_s in (-1.0, 1.0):
-            for ri in range(4):
-                for ci in range(4):
-                    x_e = side_s * (6.15 + ci * 0.24 + float(rng.uniform(-0.08, 0.08)))
-                    y_e = 0.8 + ri * 0.72 + float(rng.uniform(-0.22, 0.22))
-                    q0, n0, _ = _project_to_skin(np.array([x_e, y_e, 4.4]), lower_bvh, lower_tris, skin_normals)
-                    if not _keep_lower_point(q0):
-                        continue
-                    steps = 4
-                    cl = np.empty((steps, 3), dtype=np.float64)
-                    ns = np.empty((steps, 3), dtype=np.float64)
-                    ws = np.empty(steps, dtype=np.float64)
-                    for s in range(steps):
-                        t = s / (steps - 1)
-                        p_try = q0 + np.array([0.0, -0.78 * t, -0.06 * t])
-                        qs, n_s, _ = _project_to_skin(p_try, skin_bvh, all_outer_tris, skin_normals)
-                        cl[s] = qs + n_s * (0.022 + 0.042 * t)
-                        ns[s] = n_s
-                        ws[s] = 0.44 * (1.0 - 0.45 * t)
-                    lower_parts.append(_build_ribbon_card(cl, ns, ws, strip_fade, arch_cm=0.015))
+    # Build stacked conforming layers (subtle parallax depth on close-up orbits!)
+    chin_vol = _smoothstep(-4.2, -7.8, low_v[:, 1]) * (1.0 - _smoothstep(2.8, 6.2, np.abs(low_v[:, 0])))
+    if is_full:
+        up_layers = [
+            (up_v + up_n * 0.018, up_f, up_uv_l0),
+            (up_v + up_n * 0.085, up_f, up_uv_l1),
+        ]
+        low_layers = [
+            (low_v + low_n * 0.018, low_f, low_uv_l0),
+            (low_v + low_n * (0.042 + 0.13 * chin_vol)[:, None], low_f, low_uv_l1),
+            (low_v + low_n * (0.068 + 0.25 * chin_vol)[:, None], low_f, low_uv_l1),
+        ]
     else:
-        # beard_full: ~500 vertically-jittered flowing multi-tier shingle cards sculpting full jaw & chin
-        n_rows = 8
-        for ri in range(n_rows):
-            rf = ri / max(n_rows - 1, 1)
-            cols = 72
-            for ci in range(cols):
-                ang = (((ci + 0.5 * (ri % 2)) / cols) * 2.0 - 1.0) * 1.38 + float(rng.uniform(-0.018, 0.018))
-                side_s = 1.0 if ang >= 0 else -1.0
-                ax_norm = abs(ang) / 1.38
-                x_est = math.sin(ang) * 7.0
-                ax_est = abs(x_est)
-                y_top = float(-3.35 + 1.15 * _smoothstep(3.6, 5.7, np.array(ax_est)) + 4.10 * _smoothstep(5.3, 7.2, np.array(ax_est)))
-                y_bot = -8.35 + 0.115 * (ax_est ** 2)
-                y0 = y_top - 0.25 - rf * max(y_top - 0.25 - y_bot, 0.9) + float(rng.uniform(-0.34, 0.34))
-                z_est = math.cos(ang) * 9.8 + 1.2 * (1.0 - ax_norm)
-                q0, n0, _ = _project_to_skin(np.array([x_est, y0, z_est]), lower_bvh, lower_tris, skin_normals)
-                if not _keep_lower_point(q0):
-                    continue
-                if abs(q0[0]) > 2.45 and abs(q0[0]) < 5.30 and q0[1] > -1.95:
-                    continue
-                if abs(q0[0]) < 2.85 and q0[1] > -4.68:
-                    continue
+        up_layers = [
+            (up_v + up_n * 0.016, up_f, up_uv_l0),
+            (up_v + up_n * 0.048, up_f, up_uv_l1),
+        ]
+        low_layers = [
+            (low_v + low_n * 0.016, low_f, low_uv_l0),
+            (low_v + low_n * 0.052, low_f, low_uv_l1),
+        ]
 
-                is_fade_row = ri == 0 or (abs(q0[0]) < 2.4 and q0[1] > -5.5)
-                is_deep_jaw = rf >= 0.42 and abs(q0[0]) < 4.8
-                chin_boost = 1.0 + 0.36 * (1.0 - ax_norm) * float(_smoothstep(-5.2, -7.8, np.array(y0)))
-                length = float(rng.uniform(1.15, 2.05)) * chin_boost * (0.62 if is_fade_row else 1.0)
-                lift_b = 0.05 + 0.10 * rf
-                lift_t = 0.14 if is_fade_row else (0.20 + 0.18 * rf)
-                w_base = float(rng.uniform(0.70, 1.20))
-                steps = 6
-                cl = np.empty((steps, 3), dtype=np.float64)
-                ns = np.empty((steps, 3), dtype=np.float64)
-                ws = np.empty(steps, dtype=np.float64)
-                for s in range(steps):
-                    t = s / (steps - 1)
-                    jaw_y_lim = -8.35 + 0.115 * (q0[0] ** 2)
-                    # Gently tuck lower jaw tips under the chin contour rather than hanging onto vertical throat
-                    under_pull = -0.34 * (t * t) if q0[1] < -6.4 else -0.06 * t
-                    y_next = max(q0[1] - length * t, jaw_y_lim - 0.55)
-                    p_try = np.array([q0[0] + side_s * 0.08 * t, y_next, q0[2] + under_pull])
-                    qs, n_s, _ = _project_to_skin(p_try, skin_bvh, all_outer_tris, skin_normals)
-                    cl[s] = qs + n_s * (lift_b + (lift_t - lift_b) * t)
-                    ns[s] = n_s
-                    ws[s] = w_base * (1.0 - 0.44 * (t ** 1.35))
-                if is_fade_row:
-                    u_rng = strip_fade
-                elif is_deep_jaw and (ci + ri) % 2 == 0:
-                    u_rng = strip_full
-                else:
-                    u_rng = strip_fine if (ci + ri) % 2 == 0 else strip_fade
-                lower_parts.append(_build_ribbon_card(cl, ns, ws, u_rng, arch_cm=0.055))
-
-        # Soft sideburn bridge cards up to Y=+3.4cm meeting swept_medium temple wisps
-        for side_s in (-1.0, 1.0):
-            for ri in range(4):
-                for ci in range(4):
-                    x_e = side_s * (6.15 + ci * 0.24 + float(rng.uniform(-0.08, 0.08)))
-                    y_e = 0.8 + ri * 0.72 + float(rng.uniform(-0.22, 0.22))
-                    q0, n0, _ = _project_to_skin(np.array([x_e, y_e, 4.4]), lower_bvh, lower_tris, skin_normals)
-                    if not _keep_lower_point(q0):
-                        continue
-                    steps = 4
-                    cl = np.empty((steps, 3), dtype=np.float64)
-                    ns = np.empty((steps, 3), dtype=np.float64)
-                    ws = np.empty(steps, dtype=np.float64)
-                    for s in range(steps):
-                        t = s / (steps - 1)
-                        p_try = q0 + np.array([0.0, -0.92 * t, -0.08 * t])
-                        qs, n_s, _ = _project_to_skin(p_try, skin_bvh, all_outer_tris, skin_normals)
-                        cl[s] = qs + n_s * (0.04 + 0.08 * t)
-                        ns[s] = n_s
-                        ws[s] = 0.60 * (1.0 - 0.42 * t)
-                    lower_parts.append(_build_ribbon_card(cl, ns, ws, strip_fine if ri < 2 else strip_fade, arch_cm=0.025))
-
-    uv_all_u, uf_all_u, uuv_u = _merge_meshes(upper_parts)
-    uv_all_l, uf_all_l, uuv_l = _merge_meshes(lower_parts)
+    uv_all_u, uf_all_u, uuv_u = _merge_meshes(up_layers)
+    uv_all_l, uf_all_l, uuv_l = _merge_meshes(low_layers)
 
     tv_u, bw_u, lo_u, rel_u = _bind_to_canonical_triangles(uv_all_u, v_neutral, upper_tris, upper_bvh)
     tv_l, bw_l, lo_l, rel_l = _bind_to_canonical_triangles(uv_all_l, v_neutral, lower_tris, lower_bvh)
@@ -2443,9 +2828,9 @@ def _build_beard_cards_style(
         ref_edge_len=rel,
         faces=beard_f.astype(np.int32),
         uv=beard_uv.astype(np.float32),
-        diffuse_tex=np.array("beard_v4_diffuse.png"),
-        normal_tex=np.array("beard_v4_normal.png"),
-        roughness_tex=np.array("beard_v4_roughness.png"),
+        diffuse_tex=np.array(f"{style_name}_diffuse.png"),
+        normal_tex=np.array(f"{style_name}_normal.png"),
+        roughness_tex=np.array(f"{style_name}_roughness.png"),
         is_wispy=np.array(False),
     )
     print(
@@ -2470,12 +2855,11 @@ def main() -> None:
     print("\n[1/5] Generating 1024x1024 multi-strand hair & beard atlases...")
     h_diff, h_norm, h_rough = _generate_procedural_strand_atlas(OUT_TEX_DIR / "hair_card_v4", is_beard=False, size=TEX_SIZE, seed=202702)
     _generate_procedural_strand_atlas(OUT_TEX_DIR / "beard_v4", is_beard=True, size=TEX_SIZE, seed=202799)
-    # Also save style-matched texture packs for the 2 new flagship portrait styles
-    for new_st in ("hair_wavy_layered", "hair_swept_medium"):
-        _save_png(OUT_TEX_DIR / f"{new_st}_diffuse.png", h_diff, mode="RGBA")
-        _save_png(OUT_TEX_DIR / f"{new_st}_normal.png", h_norm, mode="RGB")
-        _save_png(OUT_TEX_DIR / f"{new_st}_roughness.png", h_rough, mode="RGB")
-    print("  saved hair_card_v4_*, beard_v4_*, hair_wavy_layered_*, hair_swept_medium_*")
+    # Also save style-matched texture packs for wavy_layered (swept_medium uses CC0 short02 textures!)
+    _save_png(OUT_TEX_DIR / "hair_wavy_layered_diffuse.png", h_diff, mode="RGBA")
+    _save_png(OUT_TEX_DIR / "hair_wavy_layered_normal.png", h_norm, mode="RGB")
+    _save_png(OUT_TEX_DIR / "hair_wavy_layered_roughness.png", h_rough, mode="RGB")
+    print("  saved hair_card_v4_*, beard_v4_*, hair_wavy_layered_*")
 
     # 2. Load ICT canonical geometry & build BVHs
     ict = _load_ict_data()
@@ -2539,26 +2923,44 @@ def main() -> None:
         key = cfg["style_name"].replace("hair_", "")
         ao_meshes[key] = (ao_v, ao_f, 0.35 if key == "infant_wispy" else 1.0)
 
-    # 4. Build 2 new flagship portrait styles
-    print("\n[3/5] Building 2 flagship portrait hairstyles (wavy_layered, swept_medium)...")
-    for style_key, builder in (
-        ("wavy_layered", _build_wavy_layered_hair),
-        ("swept_medium", _build_swept_medium_hair),
-    ):
-        t0 = time.perf_counter()
-        mv, mf, muv, wv, wf, wuv = builder(ict, skin_bvh, skin_normals, cranium_bvh)
-        err = _save_hair_npz(
-            f"hair_{style_key}", mv, mf, muv, wv, wf, wuv,
-            v_neutral, cranium_tris, cranium_bvh,
-            is_wispy=False,
-            diffuse_tex="hair_card_v4_diffuse.png",
-            normal_tex="hair_card_v4_normal.png",
-            roughness_tex="hair_card_v4_roughness.png",
-        )
-        print(f"  [hair_{style_key:13s}] V={len(mv):5d}+{len(wv):4d}w F={len(mf):5d}+{len(wf):4d}w err={err:.1e} ({time.perf_counter()-t0:.1f}s)")
-        _print_gap_stats(f"hair_{style_key}", mv, skin_bvh, all_outer_tris, skin_normals)
-        av, af, _ = _merge_meshes([(mv, mf, muv), (wv, wf, wuv)])
-        ao_meshes[style_key] = (av, af, 1.0)
+    # 4. Build wavy_layered portrait style + CC0 short02-based swept_medium (artist-painted strands & hairline!)
+    print("\n[3/5] Building flagship portrait hairstyles (wavy_layered + CC0 short02 swept_medium)...")
+    t0 = time.perf_counter()
+    mv, mf, muv, wv, wf, wuv = _build_wavy_layered_hair(ict, skin_bvh, skin_normals, cranium_bvh)
+    err = _save_hair_npz(
+        "hair_wavy_layered", mv, mf, muv, wv, wf, wuv,
+        v_neutral, cranium_tris, cranium_bvh,
+        is_wispy=False,
+        diffuse_tex="hair_card_v4_diffuse.png",
+        normal_tex="hair_card_v4_normal.png",
+        roughness_tex="hair_card_v4_roughness.png",
+    )
+    print(f"  [hair_wavy_layered ] V={len(mv):5d}+{len(wv):4d}w F={len(mf):5d}+{len(wf):4d}w err={err:.1e} ({time.perf_counter()-t0:.1f}s)")
+    _print_gap_stats("hair_wavy_layered", mv, skin_bvh, all_outer_tris, skin_normals)
+    av, af, _ = _merge_meshes([(mv, mf, muv), (wv, wf, wuv)])
+    ao_meshes["wavy_layered"] = (av, af, 1.0)
+
+    ao_v_sm, ao_f_sm = _rebuild_legacy_style(
+        ict=ict,
+        skin_bvh=skin_bvh,
+        skin_normals=skin_normals,
+        cranium_bvh=cranium_bvh,
+        style_name="hair_swept_medium",
+        folder="short02",
+        obj_name="short02.obj",
+        tex_name="short02_diffuse.png",
+        subsurf_levels=1,
+        lap_iters=4,
+        lap_lambda=0.38,
+        crown_lift_cm=0.36,
+        z_shift_cm=-0.08,
+        width_mult=1.03,
+        min_clearance_cm=0.20,
+        max_gap_fh=0.58,
+        max_gap_tmp=0.52,
+        seed=108,
+    )
+    ao_meshes["swept_medium"] = (ao_v_sm, ao_f_sm, 1.0)
 
     # 5. Bake per-style 2048x2048 forehead/temple AO shadow masks
     print("\n[4/5] Baking 9 per-style 2048x2048 forehead/temple AO masks...")

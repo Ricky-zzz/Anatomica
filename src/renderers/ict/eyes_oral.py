@@ -400,43 +400,46 @@ def make_ict_iris_texture(
     inner_zone = 1.0 - np.clip((r - (col_r - 0.025)) / 0.065, 0.0, 1.0)
     col_ridge = np.exp(-(((r - col_r) / 0.022) ** 2))
 
-    # Multi-frequency radial stroma fibers
+    # Multi-frequency radial stroma fibers (enriched contrast for parallax eye close-ups)
     fib_lo = 0.5 + 0.5 * np.sin(theta * 24.0 + 1.8 * np.sin(theta * 5.0) + 2.5 * r)
-    fib_md = 0.5 + 0.5 * np.sin(theta * 58.0 - 2.4 * np.cos(theta * 11.0 + 1.3) + 6.0 * r)
-    fib_hi = 0.5 + 0.5 * np.sin(theta * 114.0 + 1.6 * np.sin(theta * 23.0))
-    fibers = 0.34 * fib_lo + 0.38 * fib_md + 0.28 * fib_hi
+    fib_md = 0.5 + 0.5 * np.sin(theta * 60.0 - 2.4 * np.cos(theta * 11.0 + 1.3) + 6.5 * r)
+    fib_hi = 0.5 + 0.5 * np.sin(theta * 124.0 + 1.7 * np.sin(theta * 23.0) + 3.0 * r)
+    fibers = 0.30 * fib_lo + 0.40 * fib_md + 0.30 * fib_hi
 
-    # Dark radial crypts in mid-stroma
+    # Deeper dark radial crypts in mid-stroma
     crypt_ang = 0.5 + 0.5 * np.sin(theta * 15.0 + 1.3 * np.sin(theta * 4.0))
-    crypt_r = np.exp(-(((r - 0.29) / 0.085) ** 2))
-    crypts = (crypt_ang ** 3.6) * crypt_r * 0.42
+    crypt_ang2 = 0.5 + 0.5 * np.sin(theta * 27.0 - 0.9 * np.cos(theta * 6.0) + 1.1)
+    crypt_r = np.exp(-(((r - 0.29) / 0.088) ** 2))
+    crypts = ((crypt_ang ** 3.2) * 0.72 + (crypt_ang2 ** 4.0) * 0.48) * crypt_r * 0.54
 
     # Delicate concentric contraction furrows
-    furrows = (0.5 + 0.5 * np.sin(r * 98.0 + 0.8 * np.sin(theta * 7.0))) * np.clip((r - 0.27) / 0.08, 0.0, 1.0) * (1.0 - np.clip((r - 0.42) / 0.04, 0.0, 1.0)) * 0.14
+    furrows = (0.5 + 0.5 * np.sin(r * 102.0 + 0.8 * np.sin(theta * 7.0))) * np.clip((r - 0.27) / 0.08, 0.0, 1.0) * (1.0 - np.clip((r - 0.42) / 0.04, 0.0, 1.0)) * 0.16
 
-    # Crisp dark limbal ring (slightly stronger on infants/teens, gently softened on elderly)
+    # Crisp dark limbal ring with subtle organic angular feathering
     age_soft = float(np.clip((age_years - 45.0) / 40.0, 0.0, 1.0))
-    limbus_start = 0.39 + 0.02 * age_soft
-    limbus = np.clip((r - limbus_start) / 0.075, 0.0, 1.0) ** 1.35
+    limbus_wobble = 0.008 * np.sin(theta * 11.0 + 0.5) + 0.005 * np.cos(theta * 23.0 - 0.8)
+    limbus_start = 0.382 + 0.02 * age_soft + limbus_wobble
+    limbus = np.clip((r - limbus_start) / 0.072, 0.0, 1.0) ** 1.25
 
     # Inner dark pupillary ruff border
-    ruff = np.exp(-(((r - 0.105) / 0.032) ** 2)) * 0.55
+    ruff = np.exp(-(((r - 0.105) / 0.032) ** 2)) * 0.58
     pupil_hole = 1.0 - np.clip((r - 0.095) / 0.025, 0.0, 1.0)
 
-    # Opposite-side subtle corneal refraction caustic glow (key light sits upper-right -> glow lower-left)
+    # Reduced static caustic so dynamic light-driven shader caustic scatter leads naturally
     caustic_ang = np.cos(theta + 2.35)
-    caustic = np.clip(caustic_ang, 0.0, 1.0) ** 2.2 * np.exp(-(((r - 0.28) / 0.11) ** 2)) * 0.26
+    caustic = np.clip(caustic_ang, 0.0, 1.0) ** 2.2 * np.exp(-(((r - 0.28) / 0.11) ** 2)) * 0.10
 
     # Top eyelid ambient drop shadow baked gently onto upper iris arc
-    upper_shade = np.clip((dy - 0.04) / 0.24, 0.0, 1.0) * 0.28
+    upper_shade = np.clip((dy - 0.04) / 0.24, 0.0, 1.0) * 0.30
 
-    # Compose stroma color
+    # Compose stroma color with crisp collarette trabeculae highlight
+    trabec = np.clip(0.5 + 0.5 * np.sin(theta * 34.0 + 2.0 * np.sin(theta * 7.0)), 0.0, 1.0)
     rgb = np.zeros((size, size, 3), dtype=np.float32)
     for ch in range(3):
         base_c = outer_rgb[ch] * (1.0 - inner_zone) + inner_rgb[ch] * inner_zone
-        c_val = base_c * (0.64 + 0.68 * fibers)
-        c_val += col_ridge * (inner_rgb[ch] * 0.28 + 14.0)
-        c_val *= 1.0 - crypts - furrows - ruff
+        c_val = base_c * (0.52 + 0.90 * fibers)
+        c_val += col_ridge * (inner_rgb[ch] * (0.28 + 0.18 * trabec) + 18.0)
+        c_val *= np.clip(1.0 - crypts - furrows - ruff, 0.08, 1.0)
         c_val *= 1.0 + caustic
         c_val = c_val * (1.0 - limbus) + limbus_rgb[ch] * limbus
         c_val *= 1.0 - upper_shade
@@ -502,7 +505,7 @@ def extract_cornea_cap_submesh(
 
 
 def make_ict_eye_occlusion_texture(size: int = 256, skin_darkness: float = 0.25) -> Image.Image:
-    """Soft upper-eyelid shadow over the top ~32% of the eyeball + subtle lower/corner AO."""
+    """Upper-eyelid shadow band (peak opacity 0.48 feathering across top 28%) + dark canthi corners."""
     key = ("eye_occ", int(size), round(float(skin_darkness), 2))
     if key in _TEX_CACHE:
         return _TEX_CACHE[key]
@@ -513,16 +516,20 @@ def make_ict_eye_occlusion_texture(size: int = 256, skin_darkness: float = 0.25)
 
     # Warm shadow RGB (deep reddish-espresso, slightly deeper on darker Monk tiers)
     d = float(np.clip(skin_darkness, 0.0, 1.0))
-    rgb = np.array([28.0 - 12.0 * d, 16.0 - 7.0 * d, 14.0 - 6.0 * d], dtype=np.float32)
+    rgb = np.array([26.0 - 11.0 * d, 14.0 - 6.0 * d, 12.0 - 5.0 * d], dtype=np.float32)
 
-    # Strong soft upper-eyelid drop shadow covering top ~34% of globe
-    upper_a = np.clip((v - 0.50) / 0.44, 0.0, 1.0) ** 1.45 * 0.56
+    # Focused upper-eyelid drop shadow across top 28% (V in [0.72..1.00], peak opacity 0.48)
+    # plus gentle penumbra down to V=0.62 so there is zero hard transition line
+    t_up = np.clip((v - 0.72) / 0.28, 0.0, 1.0)
+    upper_core = (0.5 - 0.5 * np.cos(t_up * np.pi)) ** 0.90 * 0.48
+    upper_pen = np.clip((v - 0.62) / 0.16, 0.0, 1.0) ** 1.6 * 0.06
+    upper_a = np.maximum(upper_core, upper_pen)
     # Subtle lower-lid lash-crease shadow
-    lower_a = np.clip((0.18 - v) / 0.18, 0.0, 1.0) ** 1.7 * 0.16
-    # Gentle inner/outer canthus ambient occlusion
-    lat_a = np.clip((0.18 - u) / 0.18, 0.0, 1.0) ** 1.5 * 0.20
-    med_a = np.clip((u - 0.82) / 0.18, 0.0, 1.0) ** 1.5 * 0.22
-    alpha = np.clip(upper_a + lower_a + lat_a + med_a - upper_a * (lat_a + med_a) * 0.35, 0.0, 0.70)
+    lower_a = np.clip((0.18 - v) / 0.18, 0.0, 1.0) ** 1.7 * 0.14
+    # Deeper dark inner/outer canthus ambient occlusion corners
+    lat_a = np.clip((0.20 - u) / 0.20, 0.0, 1.0) ** 1.45 * 0.28
+    med_a = np.clip((u - 0.80) / 0.20, 0.0, 1.0) ** 1.45 * 0.30
+    alpha = np.clip(upper_a + lower_a + lat_a + med_a - upper_a * (lat_a + med_a) * 0.28, 0.0, 0.68)
 
     out = np.zeros((size, size, 4), dtype=np.uint8)
     out[..., 0] = int(rgb[0])

@@ -269,12 +269,44 @@ Third-party binaries under `assets/third_party/` are gitignored and reproduced d
 
 ## 6. Project-Authored Procedural Assets — Plan 3 / v4 (`scripts/blender/upgrade_v4_hair_and_beards.py`)
 
-Generated deterministically via headless **Blender 5.3.1** (`--background --python scripts/blender/upgrade_v4_hair_and_beards.py`). Licensed **CC0-1.0 (Public Domain)**; derived meshes for the 7 legacy hairstyles originate from CC0 MakeHuman Community assets (Section 4) fitted to MIT `USC-ICT/ICT-FaceKit` (Section 1).
+Generated deterministically via headless **Blender 5.3.1** (`--background --python scripts/blender/upgrade_v4_hair_and_beards.py`). Licensed **CC0-1.0 (Public Domain)**; derived meshes for the 7 legacy hairstyles and `hair_swept_medium` originate from CC0 MakeHuman Community assets (Section 4) fitted to MIT `USC-ICT/ICT-FaceKit` (Section 1).
 
 | Asset Group | Local Path | License | Notes |
 |---|---|---|---|
-| **Procedural Multi-Strand Atlases** | `assets/ict/attachments/textures/hair_card_v4_{diffuse,normal,roughness}.png`, `beard_v4_{diffuse,normal,roughness}.png`, `hair_{wavy_layered,swept_medium}_{diffuse,normal,roughness}.png` | **CC0-1.0** | 1024×1024 4-strip multi-strand RGBA diffuse, OpenGL tangent normal, and 3-channel RGB roughness (`R=strand_var`, `G=roughness`, `B=Kajiya-Kay shift jitter`) |
-| **Upgraded Legacy Hairstyles (7)** | `assets/ict/attachments/hair_{long,bob,ponytail,short,curly,receding,infant_wispy}.npz` + `textures/hair_*_roughness.png` | **CC0-1.0** | Rebuilt with forehead/temple scalp-hug shrink-fit clamp, outer wispy flyaway card layer (`wisp_*`), and RGB roughness shift-jitter maps |
-| **Flagship Portrait Hairstyles (2)** | `assets/ict/attachments/hair_{wavy_layered,swept_medium}.npz` | **CC0-1.0** | 3-tier layered arched curved ribbon cards fitted directly to ICT skull curvature, bound rigidly to cranium |
+| **Procedural Multi-Strand Atlases** | `assets/ict/attachments/textures/hair_card_v4_{diffuse,normal,roughness}.png`, `beard_v4_{diffuse,normal,roughness}.png`, `hair_wavy_layered_{diffuse,normal,roughness}.png`, `beard_{short,goatee,full}_{diffuse,normal,roughness}.png` | **CC0-1.0** | 1024×1024 multi-strand RGBA diffuse, OpenGL tangent normal, and 3-channel RGB roughness (`R=strand_var`, `G=roughness`, `B=Kajiya-Kay shift jitter`), including per-style 1024×1024 individual-hair RGBA beard textures |
+| **Upgraded Legacy Hairstyles (7)** | `assets/ict/attachments/hair_{long,bob,ponytail,short,curly,receding,infant_wispy}.npz` + `textures/hair_*_{diffuse,normal,roughness}.png` | **CC0-1.0** | Rebuilt with UV-seam-welded forehead/temple scalp-hug shrink-fit clamp, RGB border dilation, outer wispy flyaway card layer (`wisp_*`), and RGB roughness shift-jitter maps |
+| **Flagship Portrait Hairstyles (2)** | `assets/ict/attachments/hair_{wavy_layered,swept_medium}.npz` + `textures/hair_swept_medium_{diffuse,normal,roughness}.png` | **CC0-1.0** | `hair_wavy_layered.npz` authored procedurally as 3-tier layered arched cards on ICT skull curvature; `hair_swept_medium.npz` derived from CC0 MakeHuman `short02` (`short02.obj` / `short02_diffuse.png`, Section 4) with UV-seam-welded scalp-hug, crown UV-seam mip padding, and wispy fringe cards |
 | **Forehead/Temple Hair AO Masks (9)** | `assets/ict/skin/masks/hair_ao_{long,bob,ponytail,short,curly,receding,infant_wispy,wavy_layered,swept_medium}.png` | **CC0-1.0** | 2048×2048 `L` contact & directional raycast AO masks (strictly zero spill inside `cheek_ref.png`) |
-| **Facial Hair / Beard Packs (4)** | `assets/ict/attachments/beard_{short,goatee,full}.npz` + `assets/ict/skin/masks/stubble_{light,full,goatee}.png` | **CC0-1.0** | Domain-split barycentric beard cards (mustache bound to maxilla upper lip; chin/jaw/cheek fade bound to mandible) + 2048×2048 `L` follicle stubble underlays (zero spill inside `cheek_ref.png` or lips) |
+| **Facial Hair / Beard Packs (4)** | `assets/ict/attachments/beard_{short,goatee,full}.npz` + `textures/beard_{short,goatee,full}_{diffuse,normal,roughness}.png` + `assets/ict/skin/masks/stubble_{light,full,goatee}.png` | **CC0-1.0** | Domain-split barycentric beard patches (mustache bound to maxilla upper lip; chin/jaw/sub-labial border & cheek fade bound to mandible) with per-style 1024×1024 individual-hair RGBA strand maps + 2048×2048 `L` follicle stubble underlays (zero spill inside `cheek_ref.png` or lips) |
+
+---
+
+## 7. Project-Authored Procedural Assets — Plan 3 / v4 Phase 3 (Micro-Detail Normals, Feathered Eyebrows & Draped Bust Collar)
+
+All Phase 3 assets below are deterministically authored clean-room procedural assets (**CC0-1.0 Public Domain**), generated either by pure NumPy/Pillow (`scripts/build_v4_micro_details.py`) or headless **Blender 5.3.1** (`scripts/blender/upgrade_v4_eyebrows.py`, `scripts/blender/build_v4_bust_collar.py`) fitted to MIT `USC-ICT/ICT-FaceKit` (Section 1).
+
+### 7.1 Tileable Browser Micro-Detail Normal Maps (`src/web/vendor/textures/`)
+
+| File | Generator Script | Size (bytes) | SHA-256 | Notes |
+|---|---|---|---|---|
+| `skin_micro_pores_normal.png` | `scripts/build_v4_micro_details.py` | 216,558 | `736f4db8fa9ef219cafcaf46b79da1e6beba0218b7818555fd005ab2d38b9a80` | 512×512 seamless toroidal Worley/Voronoi cellular pore basins & micro-sulci OpenGL normal |
+| `lip_micro_lines_normal.png` | `scripts/build_v4_micro_details.py` | 193,225 | `662514816e67409d4d87b845c82a2f49f58c77d3e54f1131eb1c57a712a1377a` | 512×512 seamless anisotropic vertical vermilion lip furrows & micro-pebble OpenGL normal |
+
+### 7.2 Layered Feathered-Alpha Eyebrow Cards & Sculpted Draped Bust Collar (`assets/ict/attachments/`)
+
+| File | Generator Script | Size (bytes) | SHA-256 | Notes |
+|---|---|---|---|---|
+| `eyebrow_female.npz` | `scripts/blender/upgrade_v4_eyebrows.py` | 124,694 | `a09ac80140eb631e95a12691d4bc23ed7b5d4666d0d6031aec317bc96c3d447b` | Double-layer contoured supraorbital ribbon (`V=4576, F=8568`, err `5.53e-7 cm`) |
+| `eyebrow_male.npz` | `scripts/blender/upgrade_v4_eyebrows.py` | 125,229 | `c4c311171c99039786752e3dd17bda62dff31032b83a25f080242270811b89ed` | Double-layer contoured supraorbital ribbon (`V=4576, F=8568`, err `5.52e-7 cm`) |
+| `eyebrow_child.npz` | `scripts/blender/upgrade_v4_eyebrows.py` | 124,135 | `edf1a7a2b21c8a30b099083dbde6f623e8fb4712c903b9906ceaeade3a0a379d` | Double-layer contoured supraorbital ribbon (`V=4576, F=8568`, err `5.41e-7 cm`) |
+| `eyebrow_elderly.npz` | `scripts/blender/upgrade_v4_eyebrows.py` | 124,851 | `1465a5c3fb56b50c710d3afd3b6c1d5be54db96823cdeef16553d2bb1c4de495` | Double-layer contoured supraorbital ribbon (`V=4576, F=8568`, err `5.48e-7 cm`) |
+| `textures/eyebrow_female_diffuse.png` | `scripts/blender/upgrade_v4_eyebrows.py` | 355,307 | `29a3b4d08be7663a7e50fab43f22c04a9379276b4db71a97fc0ba07a0db386ef` | 1024×512 directional strand RGBA diffuse (neutral luminance for runtime tinting) |
+| `textures/eyebrow_female_normal.png` | `scripts/blender/upgrade_v4_eyebrows.py` | 488,724 | `25044bebe130a0c0ea80abf21d3000d6be23a29baa543e385bb94616779838cc` | 1024×512 cylindrical brow-strand OpenGL normal map |
+| `textures/eyebrow_male_diffuse.png` | `scripts/blender/upgrade_v4_eyebrows.py` | 399,707 | `06525fcc276dbb48940880fa0f03c50c4f10cd9fe0fcd4afb809dca41afed88a` | 1024×512 directional strand RGBA diffuse |
+| `textures/eyebrow_male_normal.png` | `scripts/blender/upgrade_v4_eyebrows.py` | 542,436 | `72bdb39a88c27b190462163220f450ddb401aa5652c65631e63cb1da023ad3a2` | 1024×512 cylindrical brow-strand OpenGL normal map |
+| `textures/eyebrow_child_diffuse.png` | `scripts/blender/upgrade_v4_eyebrows.py` | 333,528 | `88aed93590bfa15639726cce6340a0aa2aaf30a948ab7fde0aa2068221503921` | 1024×512 directional strand RGBA diffuse |
+| `textures/eyebrow_child_normal.png` | `scripts/blender/upgrade_v4_eyebrows.py` | 481,113 | `7567d4b8db22f35e84a93b4fe9296f5668fe7e731e3a64e9dfbfa4936a7eb2d4` | 1024×512 cylindrical brow-strand OpenGL normal map |
+| `textures/eyebrow_elderly_diffuse.png` | `scripts/blender/upgrade_v4_eyebrows.py` | 323,783 | `330e8f64096af6b4ef286e8c1331fc15c72b5f53ae2ca2264db1867bfd5c9282` | 1024×512 directional strand RGBA diffuse |
+| `textures/eyebrow_elderly_normal.png` | `scripts/blender/upgrade_v4_eyebrows.py` | 466,182 | `bdbb48eb2e79e5b85579db957f78cc00bcb894d214f62d5cc8ac67eab113b899` | 1024×512 cylindrical brow-strand OpenGL normal map |
+| `shirt_bust_v4.npz` | `scripts/blender/build_v4_bust_collar.py` | 156,983 | `bb6b46639941e13ab0b58257d77a558be1f7aaaa38a97b2d8529b47a71ba647c` | Manifold sculpted crew/soft-V clinical bust (~3 mm inward lip, drape folds, dual UV) |
+| `textures/shirt_bust_v4_ao.png` | `scripts/blender/build_v4_bust_collar.py` | 79,123 | `c42cd60570f01b732671b24574623123d53208d64909cbb7cdc945ca45e1dd13` | 1024×1024 `L` BVH neck-to-collar contact AO + seam/drape shadow map (`TEXCOORD_1`) |

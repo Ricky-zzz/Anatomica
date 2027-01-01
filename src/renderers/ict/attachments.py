@@ -106,6 +106,7 @@ _TEX_CACHE: Dict[Tuple, Any] = {}
 def clear_ict_attachments_cache() -> None:
     _ATT_CACHE.clear()
     _TEX_CACHE.clear()
+    _clear_shirt_v4_cache()
 
 
 def ict_attachments_available(att_dir: Path = ICT_ATTACHMENTS_DIR) -> bool:
@@ -379,8 +380,14 @@ def _load_tinted_hair_maps(
                     arr = np.asarray(im.convert("RGBA"), dtype=np.float32)
                 # Normalized luminance sits near 0.56 -> preserve strand contrast & depth
                 luma = (0.299 * arr[..., 0] + 0.587 * arr[..., 1] + 0.114 * arr[..., 2]) / 255.0
+                avg_rgb = float(sum(rgb_key)) / 3.0
                 if att.part_type == "beard":
-                    gain = np.clip(luma / 0.48, 0.35, 1.85)
+                    gain = np.clip((luma / 0.48) ** (0.88 if avg_rgb < 70.0 else 1.0), 0.34, 2.05)
+                elif att.part_type == "eyebrows":
+                    gain = np.clip(luma / 0.52, 0.28, 1.65)
+                elif avg_rgb < 70.0:
+                    # Extra highlight headroom on dark espresso / jet black hair so sunlit strands stay readable under AgX
+                    gain = np.clip((luma / 0.50) ** 0.90, 0.35, 2.05)
                 else:
                     gain = np.clip(luma / 0.54, 0.32, 1.58)
                 out = arr.copy()
@@ -469,6 +476,55 @@ def _load_cotton_jersey_pbr(
     return bundle
 
 
+_SHIRT_V4_CACHE: Optional[Dict[str, Any]] = None
+
+
+def _load_shirt_bust_v4(att_dir: Path = ICT_ATTACHMENTS_DIR, tex_dir: Path = ICT_ATTACHMENTS_TEX_DIR) -> Optional[Dict[str, Any]]:
+    """Load cached Blender-sculpted `shirt_bust_v4.npz` and its baked `shirt_bust_v4_ao.png`."""
+    global _SHIRT_V4_CACHE
+    npz_path = att_dir / "shirt_bust_v4.npz"
+    ao_path = tex_dir / "shirt_bust_v4_ao.png"
+    if not (npz_path.exists() and ao_path.exists()):
+        return None
+    if _SHIRT_V4_CACHE is not None and _SHIRT_V4_CACHE.get("_path") == str(npz_path.resolve()):
+        return _SHIRT_V4_CACHE
+    with np.load(npz_path, allow_pickle=False) as d:
+        data: Dict[str, Any] = {
+            "_path": str(npz_path.resolve()),
+            "verts_cm": np.asarray(d["verts_cm"], dtype=np.float64),
+            "faces": np.asarray(d["faces"], dtype=np.int32),
+            "uv_knit": np.asarray(d["uv_knit"], dtype=np.float32),
+            "uv_ao": np.asarray(d["uv_ao"], dtype=np.float32),
+            "collar_weight": np.asarray(d["collar_weight"], dtype=np.float64),
+            "inner_lip_mask": np.asarray(d["inner_lip_mask"], dtype=np.float64),
+            "tri_verts": np.asarray(d["tri_verts"], dtype=np.int32),
+            "bary": np.asarray(d["bary"], dtype=np.float64),
+            "local_offset": np.asarray(d["local_offset"], dtype=np.float64),
+            "ref_edge_len": np.asarray(d["ref_edge_len"], dtype=np.float64),
+            "ref_neck_rx": float(d["ref_neck_rx"]),
+            "ref_neck_rz": float(d["ref_neck_rz"]),
+            "ref_nz_mid": float(d["ref_nz_mid"]),
+            "ref_chest_max_x": float(d["ref_chest_max_x"]),
+            "ref_chest_rz": float(d["ref_chest_rz"]),
+            "ref_cz_chest": float(d["ref_cz_chest"]),
+            "ref_sh_hw": float(d["ref_sh_hw"]),
+            "ref_collar_front_y": float(d["ref_collar_front_y"]),
+            "ref_collar_back_y": float(d["ref_collar_back_y"]),
+            "ref_bust_bot_y": float(d["ref_bust_bot_y"]),
+        }
+    with Image.open(ao_path) as im:
+        ao_im = im.convert("L")
+        ao_im.load()
+        data["ao_image"] = ao_im
+    _SHIRT_V4_CACHE = data
+    return data
+
+
+def _clear_shirt_v4_cache() -> None:
+    global _SHIRT_V4_CACHE
+    _SHIRT_V4_CACHE = None
+
+
 def build_ict_shirt_bust(
     model: ICTModel,
     verts_cm: np.ndarray,
@@ -479,7 +535,12 @@ def build_ict_shirt_bust(
     fabric_tint_rgb: Tuple[int, int, int] = (146, 154, 165),
     min_clearance_cm: float = 0.42,
 ) -> trimesh.Trimesh:
-    """Build a sculpted crew-neck clinical t-shirt / patient scrub top fitted cleanly to ICT clavicles."""
+    """Build a sculpted draped crew/soft-V clinical bust fitted cleanly to ICT clavicles.
+
+    Prefers Blender-sculpted `shirt_bust_v4.npz` (with ribbed collar rim, ~3 mm inward lip,
+    clavicle drape folds, shoulder seams, tighter cotton_jersey knit tiling, and baked AO on
+    TEXCOORD_1). Falls back to procedural loft if `shirt_bust_v4.npz` is absent.
+    """
     eff_age = resolve_ict_age_years(schema) if age_years is None else float(age_years)
     eff_bmi = infer_bmi_from_schema(schema) if bmi_offset is None else float(np.clip(bmi_offset, -1.0, 1.0))
     is_male = schema.sex == Sex.MALE
@@ -493,7 +554,6 @@ def build_ict_shirt_bust(
     skin_ids = np.unique(np.concatenate([f_orig, bh_outer]))
     skin_pts = verts_cm[skin_ids].astype(np.float64)
 
-    # Neck column cross-section near Y in [-11.5, -9.2]
     neck_band = skin_pts[(skin_pts[:, 1] >= -11.5) & (skin_pts[:, 1] <= -9.2)]
     if len(neck_band) < 12:
         neck_band = skin_pts[skin_pts[:, 1] < -8.0]
@@ -502,7 +562,6 @@ def build_ict_shirt_bust(
     neck_rx = max(float(0.5 * (np.percentile(neck_band[:, 0], 98) - np.percentile(neck_band[:, 0], 2))), 4.5)
     neck_rz = max(float(0.5 * (np.percentile(neck_band[:, 2], 98) - np.percentile(neck_band[:, 2], 2))), 4.8)
 
-    # Clavicle/sternum bottom envelope (below Y=-11.8)
     chest_band = skin_pts[skin_pts[:, 1] < -11.8]
     chest_min_y = float(chest_band[:, 1].min()) if len(chest_band) > 0 else -19.3
     chest_max_x = float(np.percentile(np.abs(chest_band[:, 0]), 99)) if len(chest_band) > 0 else 12.4
@@ -510,8 +569,6 @@ def build_ict_shirt_bust(
     chest_back_z = float(np.percentile(chest_band[:, 2], 2)) if len(chest_band) > 0 else -9.0
     cz_chest = 0.5 * (chest_front_z + chest_back_z)
 
-    # Proportions adapted smoothly to Infant / Child / Female / Male / BMI
-    # Keep shoulders slightly wider & higher along trapezius so zero clavicle skin ever pokes out
     if is_infant:
         sh_hw = max(chest_max_x + 4.8, 14.8)
         collar_y_front = -13.0
@@ -537,7 +594,160 @@ def build_ict_shirt_bust(
         bust_bot_y = chest_min_y - 5.0
         chest_rz = max(neck_rz * 1.38, 9.6 + 0.5 * eff_bmi)
 
-    # Loft smooth crew-neck clinical top around 64 angular segments
+    v4 = _load_shirt_bust_v4()
+    if v4 is not None:
+        base_v = v4["verts_cm"].copy()
+        faces_arr = v4["faces"]
+        uv_knit = v4["uv_knit"]
+        uv_ao = v4["uv_ao"]
+        collar_w = v4["collar_weight"]
+        inner_lip = v4["inner_lip_mask"]
+
+        # Blend collar-scale deformation (neck_rx, neck_rz, nz_mid) smoothly into torso-scale (sh_hw, chest_rz, cz_chest)
+        ref_neck_rx = max(v4["ref_neck_rx"], 1e-4)
+        ref_neck_rz = max(v4["ref_neck_rz"], 1e-4)
+        ref_sh_hw = max(v4["ref_sh_hw"], 1e-4)
+        ref_chest_rz = max(v4["ref_chest_rz"], 1e-4)
+        ref_nz_mid = v4["ref_nz_mid"]
+        ref_cz_chest = v4["ref_cz_chest"]
+        ref_top_y = v4["ref_collar_back_y"] + 0.56
+        ref_bot_y = v4["ref_bust_bot_y"]
+
+        # Vertical blend parameter: 1 near collar -> 0 at bottom chest
+        ty = np.clip((base_v[:, 1] - ref_bot_y) / max(ref_top_y - ref_bot_y, 1e-4), 0.0, 1.0)
+        sx_neck = neck_rx / ref_neck_rx
+        sz_neck = neck_rz / ref_neck_rz
+        sx_sh = sh_hw / ref_sh_hw
+        sz_ch = chest_rz / ref_chest_rz
+        sx = sx_sh * (1.0 - collar_w) + sx_neck * collar_w
+        sz = sz_ch * (1.0 - collar_w) + sz_neck * collar_w
+        ref_z_c = ref_cz_chest * (1.0 - ty) + ref_nz_mid * ty
+        tgt_z_c = cz_chest * (1.0 - ty) + nz_mid * ty
+
+        deformed = np.empty_like(base_v)
+        deformed[:, 0] = nx_mid + base_v[:, 0] * sx
+        deformed[:, 2] = tgt_z_c + (base_v[:, 2] - ref_z_c) * sz
+        # Smooth vertical span mapping between collar height & bottom bust hem
+        y_top_tgt = collar_y_back + 0.56
+        y_bot_tgt = bust_bot_y
+        deformed[:, 1] = y_bot_tgt + ty * (y_top_tgt - y_bot_tgt)
+
+        # Smooth anti-intersection clearance field against ALL lower ICT skin (neck, clavicles, trapezius)
+        # Computes outward/upward offsets on the (n_rings, N_SEG) grid and smooths circumferentially so
+        # the rolled ribbed collar rim stays razor-smooth with zero sawtooth ripples across demographics.
+        n_seg_v4 = 96
+        cols_v4 = n_seg_v4 + 1
+        n_rings_v4 = (len(deformed) - 1) // cols_v4
+        has_grid = (n_rings_v4 * cols_v4 + 1 == len(deformed))
+
+        lower_mask = skin_pts[:, 1] < -9.5
+        lower_skin = skin_pts[lower_mask]
+        if len(lower_skin) > 0:
+            skin_n_all = model.compute_welded_skin_normals(verts_cm)[skin_ids][lower_mask].astype(np.float64)
+            skin_tree = cKDTree(lower_skin)
+
+            def _compute_push(pts_arr: np.ndarray, *, include_trap_lift: bool) -> np.ndarray:
+                disp = np.zeros_like(pts_arr)
+                dists, nn = skin_tree.query(pts_arr, k=1)
+                for i in range(len(pts_arr)):
+                    p = pts_arr[i]
+                    if p[1] > -9.8:
+                        continue
+                    is_lip = inner_lip[i] > 0.5
+                    req_clr = 0.14 if is_lip else max(float(min_clearance_cm), 0.38)
+                    q = lower_skin[int(nn[i])]
+                    ns = skin_n_all[int(nn[i])]
+                    dy_lift = 0.0
+                    if include_trap_lift and not is_lip and abs(p[0]) > neck_rx * 0.90 and p[1] < q[1] + 0.58 and dists[i] < 1.9:
+                        dy_lift = (q[1] + 0.68) - p[1]
+                    p_lifted = p + np.array([0.0, dy_lift, 0.0])
+                    signed_d = float(np.dot(p_lifted - q, ns))
+                    rp_xz = np.array([p_lifted[0] - nx_mid, 0.0, p_lifted[2] - cz_chest])
+                    rq_xz = np.array([q[0] - nx_mid, 0.0, q[2] - cz_chest])
+                    dp = float(np.linalg.norm(rp_xz))
+                    dq = float(np.linalg.norm(rq_xz))
+                    d_vec = np.array([0.0, dy_lift, 0.0])
+                    if signed_d < req_clr and dists[i] < 2.2:
+                        radial = rp_xz / max(dp, 1e-6)
+                        push = req_clr - signed_d + 0.08
+                        push_dir = 0.55 * ns + 0.45 * radial
+                        push_dir /= max(float(np.linalg.norm(push_dir)), 1e-6)
+                        d_vec = d_vec + push_dir * push
+                    elif not is_lip and dists[i] < (req_clr + 0.9) and dp < dq + req_clr + 0.25:
+                        radial = rp_xz / max(dp, 1e-6)
+                        push = dq + req_clr + 0.25 - dp
+                        d_vec[0] += radial[0] * push
+                        d_vec[2] += radial[2] * push
+                    disp[i] = d_vec
+                return disp
+
+            disp1 = _compute_push(deformed, include_trap_lift=True)
+            if has_grid:
+                # Smooth collar/shoulder displacement grid circumferentially (periodic wrap) & across rings
+                grid_d = disp1[:-1].reshape(n_rings_v4, cols_v4, 3)[:, :n_seg_v4, :].copy()
+                # Also smooth collar/shoulder base Y lightly on rings 0..10 to remove any residual fold pinch
+                for _ in range(4):
+                    g_pad = np.pad(grid_d, ((0, 0), (1, 1), (0, 0)), mode="wrap")
+                    grid_d = 0.25 * g_pad[:, :-2, :] + 0.50 * g_pad[:, 1:-1, :] + 0.25 * g_pad[:, 2:, :]
+                    if n_rings_v4 > 2:
+                        g_v = np.pad(grid_d, ((1, 1), (0, 0), (0, 0)), mode="edge")
+                        grid_d = 0.20 * g_v[:-2, :, :] + 0.60 * g_v[1:-1, :, :] + 0.20 * g_v[2:, :, :]
+                # Take max of smoothed displacement and slight upward floor so smoothing keeps clearance
+                grid_exp = np.concatenate([grid_d, grid_d[:, 0:1, :]], axis=1).reshape(-1, 3)
+                deformed[:-1] += grid_exp
+                # Polish ring positions smoothly along collar band (rings 0..11) to eliminate micro-ripples
+                pos_g = deformed[:-1].reshape(n_rings_v4, cols_v4, 3)[:, :n_seg_v4, :].copy()
+                for _ in range(3):
+                    p_pad = np.pad(pos_g[:12], ((0, 0), (1, 1), (0, 0)), mode="wrap")
+                    pos_g[:12] = 0.22 * p_pad[:, :-2, :] + 0.56 * p_pad[:, 1:-1, :] + 0.22 * p_pad[:, 2:, :]
+                deformed[:-1] = np.concatenate([pos_g, pos_g[:, 0:1, :]], axis=1).reshape(-1, 3)
+                # Final tiny safety push (smoothly clamped) only if any single point still grazes inside skin
+                disp2 = _compute_push(deformed, include_trap_lift=False)
+                deformed += disp2
+                pos_g2 = deformed[:-1].reshape(n_rings_v4, cols_v4, 3)[:, :n_seg_v4, :].copy()
+                p_pad2 = np.pad(pos_g2[:12], ((0, 0), (1, 1), (0, 0)), mode="wrap")
+                pos_g2[:12] = 0.20 * p_pad2[:, :-2, :] + 0.60 * p_pad2[:, 1:-1, :] + 0.20 * p_pad2[:, 2:, :]
+                deformed[:-1] = np.concatenate([pos_g2, pos_g2[:, 0:1, :]], axis=1).reshape(-1, 3)
+            else:
+                deformed += disp1
+
+        cj = _load_cotton_jersey_pbr(res=1024, tint_rgb=fabric_tint_rgb)
+        if cj is not None:
+            mat = PBRMaterial(
+                name="mat_shirt_bust",
+                baseColorTexture=cj["diff"],
+                normalTexture=cj["normal"],
+                metallicRoughnessTexture=cj["mr"],
+                occlusionTexture=v4["ao_image"],
+                metallicFactor=0.0,
+                roughnessFactor=1.0,
+                doubleSided=True,
+            )
+        else:
+            mat = PBRMaterial(
+                name="mat_shirt_bust",
+                baseColorFactor=[fabric_tint_rgb[0], fabric_tint_rgb[1], fabric_tint_rgb[2], 255],
+                occlusionTexture=v4["ao_image"],
+                metallicFactor=0.0,
+                roughnessFactor=0.88,
+                doubleSided=True,
+            )
+
+        pos_vw = model.to_viewer_space(deformed.astype(np.float32))
+        v_norm = _compute_smooth_normals(pos_vw, faces_arr)
+        mesh = trimesh.Trimesh(
+            vertices=pos_vw,
+            faces=faces_arr,
+            vertex_normals=v_norm,
+            visual=TextureVisuals(uv=uv_knit, material=mat),
+            process=False,
+        )
+        mesh.metadata["anatomica_material"] = "cloth"
+        mesh.metadata["shirt_bust_version"] = "v4"
+        mesh.metadata["_uv1"] = uv_ao
+        return mesh
+
+    # Procedural fallback if shirt_bust_v4.npz is absent
     n_seg = 64
     theta = np.linspace(0.0, 2.0 * np.pi, n_seg, endpoint=False)
     sin_t = np.sin(theta)  # +1 = front (+Z), -1 = back (-Z)

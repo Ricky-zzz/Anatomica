@@ -214,6 +214,7 @@ def build_ict_scene(
         spec_int = round(float(np.clip(0.22 + 0.14 * skin_darkness + 0.18 * diaph_lvl, 0.22, 0.52)), 3)
         skin_params_meta = {
             "normal_scale": float(skin_pbr.normal_scale),
+            "micro_detail_strength": float(skin_pbr.micro_detail_strength),
             "sss_strength": float(skin_pbr.sss_strength if sss_enabled else 0.0),
             "sss_tint": list(skin_pbr.sss_tint_rgb),
             "sss_aux_in_ao": True,
@@ -526,22 +527,46 @@ def build_ict_scene(
     if use_attachments:
         t_att = time.perf_counter()
 
-        # Eyebrows
+        # Eyebrows (Plan 3 / v4 Phase 3 layered feathered-alpha strand cards, fallback to untextured)
         eyebrow_att = load_ict_attachment(f"eyebrow_{eff_brow_var}")
-        brow_pos_vw = ict.to_viewer_space(eyebrow_att.evaluate(v_cm))
-        brow_pbr = PBRMaterial(
-            name="mat_eyebrow_cards",
-            baseColorFactor=[eff_brow_rgb[0], eff_brow_rgb[1], eff_brow_rgb[2], 255],
-            metallicFactor=0.0,
-            roughnessFactor=0.68,
-            doubleSided=True,
-        )
-        brow_tm = trimesh.Trimesh(
-            vertices=brow_pos_vw,
-            faces=eyebrow_att.faces,
-            visual=TextureVisuals(uv=np.zeros((len(brow_pos_vw), 2), dtype=np.float32), material=brow_pbr),
-            process=False,
-        )
+        brow_pos_cm = eyebrow_att.evaluate(v_cm)
+        brow_pos_vw = ict.to_viewer_space(brow_pos_cm)
+        if eyebrow_att.diffuse_tex and eyebrow_att.uv is not None:
+            eb_diff, eb_norm, _ = _load_tinted_hair_maps(eyebrow_att, eff_brow_rgb)
+            eb_normals = _compute_groom_blended_normals(
+                brow_pos_cm, eyebrow_att.faces, ict, v_cm, welded_normals, skin_blend=0.75
+            )
+            brow_pbr = PBRMaterial(
+                name="mat_eyebrow_cards",
+                baseColorTexture=eb_diff,
+                normalTexture=eb_norm,
+                alphaMode="MASK",
+                alphaCutoff=0.45,
+                metallicFactor=0.0,
+                roughnessFactor=0.68,
+                doubleSided=True,
+            )
+            brow_tm = trimesh.Trimesh(
+                vertices=brow_pos_vw,
+                faces=eyebrow_att.faces,
+                vertex_normals=eb_normals,
+                visual=TextureVisuals(uv=eyebrow_att.uv, material=brow_pbr),
+                process=False,
+            )
+        else:
+            brow_pbr = PBRMaterial(
+                name="mat_eyebrow_cards",
+                baseColorFactor=[eff_brow_rgb[0], eff_brow_rgb[1], eff_brow_rgb[2], 255],
+                metallicFactor=0.0,
+                roughnessFactor=0.68,
+                doubleSided=True,
+            )
+            brow_tm = trimesh.Trimesh(
+                vertices=brow_pos_vw,
+                faces=eyebrow_att.faces,
+                visual=TextureVisuals(uv=np.zeros((len(brow_pos_vw), 2), dtype=np.float32), material=brow_pbr),
+                process=False,
+            )
         brow_tm.metadata["anatomica_material"] = "eyebrows"
         scene.add_geometry(brow_tm, node_name="eyebrow_cards", geom_name="eyebrow_cards")
         attachment_parts.append("eyebrow_cards")

@@ -70,9 +70,12 @@ def export_glb_with_extras(
 
     # Build metadata lookup by both scene node name and geometry name
     meta_by_name: Dict[str, Dict[str, Any]] = {}
+    uv1_by_name: Dict[str, np.ndarray] = {}
     for geom_name, geom in (getattr(trimesh_scene, "geometry", None) or {}).items():
         md = getattr(geom, "metadata", None)
         if isinstance(md, dict) and md:
+            if isinstance(md.get("_uv1"), np.ndarray):
+                uv1_by_name[str(geom_name)] = np.asarray(md["_uv1"], dtype=np.float32)
             safe_md = {
                 str(k): _json_safe(v)
                 for k, v in md.items()
@@ -88,6 +91,8 @@ def export_glb_with_extras(
                 _, geom_name = graph[node_name]
                 if str(geom_name) in meta_by_name and str(node_name) not in meta_by_name:
                     meta_by_name[str(node_name)] = dict(meta_by_name[str(geom_name)])
+                if str(geom_name) in uv1_by_name and str(node_name) not in uv1_by_name:
+                    uv1_by_name[str(node_name)] = uv1_by_name[str(geom_name)]
             except Exception:
                 continue
 
@@ -134,13 +139,82 @@ def export_glb_with_extras(
             cur_asset.update(_json_safe(asset_extras))
             gltf.asset.extras = cur_asset
 
-        if morph_targets_by_node:
+        if morph_targets_by_node or uv1_by_name:
             blob = bytearray(gltf.binary_blob() or b"")
             gltf.bufferViews = list(gltf.bufferViews or [])
             gltf.accessors = list(gltf.accessors or [])
+            attached_uv1_meshes: set[int] = set()
+
+            if uv1_by_name:
+                for node in gltf.nodes or []:
+                    node_name = str(node.name or "")
+                    mesh_idx = node.mesh
+                    if not (isinstance(mesh_idx, int) and 0 <= mesh_idx < len(meshes)):
+                        continue
+                    if mesh_idx in attached_uv1_meshes:
+                        continue
+                    mesh_name = str(meshes[mesh_idx].name or "")
+                    uv1_arr = uv1_by_name.get(node_name)
+                    if uv1_arr is None:
+                        uv1_arr = uv1_by_name.get(mesh_name)
+                    if uv1_arr is None:
+                        continue
+                    mesh = meshes[mesh_idx]
+                    if not mesh.primitives:
+                        continue
+                    prim = mesh.primitives[0]
+                    pos_acc_idx = getattr(prim.attributes, "POSITION", None)
+                    if pos_acc_idx is None or pos_acc_idx >= len(gltf.accessors):
+                        continue
+                    expected_count = int(gltf.accessors[pos_acc_idx].count)
+                    if uv1_arr.shape != (expected_count, 2):
+                        logger.warning(
+                            "Skipping _uv1 on '%s': shape %s != (%d, 2)",
+                            node_name, uv1_arr.shape, expected_count,
+                        )
+                        continue
+                    # Convert OpenGL bottom-left UV to glTF top-left convention (v' = 1 - v)
+                    uv1_gltf = np.empty_like(uv1_arr, dtype=np.float32)
+                    uv1_gltf[:, 0] = uv1_arr[:, 0]
+                    uv1_gltf[:, 1] = 1.0 - uv1_arr[:, 1]
+                    uv1_gltf = np.ascontiguousarray(uv1_gltf, dtype=np.float32)
+                    while len(blob) % 4 != 0:
+                        blob.append(0)
+                    byte_offset = len(blob)
+                    raw_uv = uv1_gltf.tobytes()
+                    blob.extend(raw_uv)
+
+                    bv_idx = len(gltf.bufferViews)
+                    gltf.bufferViews.append(
+                        pygltflib.BufferView(
+                            buffer=0,
+                            byteOffset=byte_offset,
+                            byteLength=len(raw_uv),
+                            target=pygltflib.ARRAY_BUFFER,
+                        )
+                    )
+                    acc_idx = len(gltf.accessors)
+                    gltf.accessors.append(
+                        pygltflib.Accessor(
+                            bufferView=bv_idx,
+                            componentType=pygltflib.FLOAT,
+                            count=expected_count,
+                            type=pygltflib.VEC2,
+                            min=[float(uv1_gltf[:, 0].min()), float(uv1_gltf[:, 1].min())],
+                            max=[float(uv1_gltf[:, 0].max()), float(uv1_gltf[:, 1].max())],
+                        )
+                    )
+                    prim.attributes.TEXCOORD_1 = acc_idx
+                    m_idx = prim.material
+                    if isinstance(m_idx, int) and 0 <= m_idx < len(materials):
+                        occ_tex = getattr(materials[m_idx], "occlusionTexture", None)
+                        if occ_tex is not None:
+                            occ_tex.texCoord = 1
+                    attached_uv1_meshes.add(mesh_idx)
+
             attached_meshes: set[int] = set()
 
-            for node in gltf.nodes or []:
+            for node in (gltf.nodes or []) if morph_targets_by_node else ():
                 node_name = str(node.name or "")
                 mesh_idx = node.mesh
                 if not (isinstance(mesh_idx, int) and 0 <= mesh_idx < len(meshes)):

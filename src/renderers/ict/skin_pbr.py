@@ -46,7 +46,7 @@ from src.schema.trait_schema import TraitSchema
 
 ICT_SKIN_ASSETS_DIR = BASE_DIR / "assets" / "ict" / "skin"
 ICT_SKIN_CACHE_ROOT = settings.results_dir / "cache" / "ict_textures"
-ICT_COMPOSITOR_VERSION = "v4.2"
+ICT_COMPOSITOR_VERSION = "v4.4"
 
 ICT_FACE_MASK_KEYS: Tuple[str, ...] = (
     "skin_valid",
@@ -91,6 +91,7 @@ class ICTSkinPBRResult:
     backhead_metallic_roughness: Image.Image
     backhead_ao_sss: Image.Image
     normal_scale: float
+    micro_detail_strength: float
     sss_strength: float
     sss_tint_rgb: Tuple[float, float, float]
     clearcoat_strength: float
@@ -164,6 +165,47 @@ def skin_normal_scale_for_age(age_years: float, age_label: str) -> float:
         (50.0, 0.44),
         (76.0, 0.62),
         (90.0, 0.66),
+    )
+    if eff <= anchors[0][0]:
+        return float(anchors[0][1])
+    for (x0, y0), (x1, y1) in zip(anchors[:-1], anchors[1:]):
+        if eff <= x1:
+            t = (eff - x0) / max(x1 - x0, 1e-6)
+            return round(float(y0 + t * (y1 - y0)), 4)
+    return float(anchors[-1][1])
+
+
+def skin_micro_detail_strength_for_age(age_years: float, age_label: str) -> float:
+    """Age-gated micro-pore / vertical-lip normal blending weight for WebGL2 skin shader.
+
+    Anchors (plan3.md Phase 3):
+      - Infant (<=2 yrs): 0.06
+      - Child (7 yrs):    0.10
+      - Teen (15.5 yrs):  0.16
+      - Adult (28 yrs):   0.28
+      - Middle (50 yrs):  0.38
+      - Elderly (76+):    0.44
+    """
+    eff = float(age_years)
+    if age_label == "infant":
+        eff = min(eff, 2.0)
+    elif age_label == "child":
+        eff = min(eff, 12.0)
+    elif age_label == "adolescent":
+        eff = min(eff, 18.0)
+    elif age_label == "geriatric":
+        eff = max(eff, 68.0)
+
+    anchors = (
+        (0.8, 0.06),
+        (2.0, 0.06),
+        (7.0, 0.10),
+        (15.5, 0.16),
+        (18.0, 0.18),
+        (28.0, 0.28),
+        (50.0, 0.38),
+        (76.0, 0.44),
+        (90.0, 0.44),
     )
     if eff <= anchors[0][0]:
         return float(anchors[0][1])
@@ -358,9 +400,9 @@ def _sss_params_for_tone_and_age(
         round(float(0.36 + 0.06 * darkness), 4),
         round(float(0.24 + 0.05 * darkness), 4),
     )
-    ger_t = max(0.0, (eff_age_years - 55.0) / 30.0)
-    clearcoat = round(float(0.040 + 0.045 * darkness + 0.010 * youth - 0.008 * ger_t), 4)
-    ao_intensity = 0.24
+    # Dual-Lobe GGX replaces single plastic clearcoat on dry skin (clearcoat stays reserved for wet clinical signs).
+    clearcoat = 0.0
+    ao_intensity = 0.30
     return sss_strength, sss_tint, clearcoat, ao_intensity
 
 
@@ -596,6 +638,7 @@ def compose_ict_skin_pbr(
             backhead_metallic_roughness=imgs["bh_mr"],
             backhead_ao_sss=imgs["bh_ao_sss"],
             normal_scale=float(meta["normal_scale"]),
+            micro_detail_strength=float(meta.get("micro_detail_strength", skin_micro_detail_strength_for_age(eff_age, schema.age.value))),
             sss_strength=float(meta["sss_strength"]),
             sss_tint_rgb=tuple(float(x) for x in meta["sss_tint_rgb"]),
             clearcoat_strength=float(meta["clearcoat_strength"]),
@@ -780,6 +823,7 @@ def compose_ict_skin_pbr(
 
     # 5. Age-gated normal composition (zero coarse pores/wrinkles on infant/child/teen)
     normal_scale = skin_normal_scale_for_age(eff_age, schema.age.value)
+    micro_detail_strength = skin_micro_detail_strength_for_age(eff_age, schema.age.value)
     flat_f = np.zeros((fres, fres, 3), dtype=np.float32)
     flat_f[..., 2] = 1.0
 
@@ -1022,6 +1066,58 @@ def compose_ict_skin_pbr(
     cheek_guard = 1.0 - np.clip(fm["cheek_ref"], 0.0, 1.0)
     masks_dir = Path(skin_dir) / "masks"
 
+    # 7a. Plan 3 (v4) Phase 3 selective crevice AO deepening (12-18%) strictly outside cheek_ref
+    #     Targets: alar nostril grooves, supratarsal eyelid folds, medial canthus, oral commissures, philtrum groove.
+    _xyz_crev = assets["face_xyz"]
+    _cx = np.abs(_xyz_crev[..., 0])
+    _cy = _xyz_crev[..., 1]
+    _cz = _xyz_crev[..., 2]
+    _sv = fm["skin_valid"] * cheek_guard
+    _concav = np.clip((0.56 - assets["curv_face"]) * 2.2 + (0.94 - assets["ao_face"]) * 1.6, 0.25, 1.0)
+
+    # 1) Alar nostril grooves (|X| in [1.05..2.05], Y in [-1.45..-0.25], Z > 9.3) -> ~17%
+    _crev_alar = (
+        np.exp(-(((_cx - 1.48) / 0.36) ** 2 + ((_cy + 0.96) / 0.42) ** 2))
+        * np.clip((_cz - 9.3) / 0.9, 0.0, 1.0)
+        * _concav
+    )
+    # 2) Supratarsal eyelid folds (curved band above upper lid margin) -> ~15%
+    _supra_y = 4.05 + 0.18 * (1.0 - ((_cx - 3.05) / 1.35) ** 2)
+    _crev_supra = (
+        np.clip((_cx - 1.75) / 0.35, 0.0, 1.0)
+        * np.clip((4.45 - _cx) / 0.35, 0.0, 1.0)
+        * np.exp(-(((_cy - _supra_y) / 0.24) ** 2))
+        * np.clip((_cz - 8.6) / 0.6, 0.0, 1.0)
+    )
+    # 3) Medial canthus pocket (|X| in [1.50..2.10], Y in [3.00..3.52], Z > 8.6) -> ~16%
+    _crev_canthus = (
+        np.exp(-(((_cx - 1.80) / 0.24) ** 2 + ((_cy - 3.26) / 0.22) ** 2))
+        * np.clip((_cz - 8.6) / 0.5, 0.0, 1.0)
+    )
+    # 4) Oral commissures (|X| in [2.20..2.95], Y in [-3.72..-3.15], Z > 9.5) -> ~16%
+    _crev_comm = (
+        np.exp(-(((_cx - 2.55) / 0.28) ** 2 + ((_cy + 3.46) / 0.22) ** 2))
+        * np.clip((_cz - 9.5) / 0.6, 0.0, 1.0)
+    )
+    # 5) Philtrum groove (|X| < 0.48, Y in [-2.48..-1.18], Z > 10.8) -> ~13%
+    _crev_phil = (
+        np.exp(-((_cx / 0.26) ** 2))
+        * np.clip((_cy + 2.48) / 0.28, 0.0, 1.0)
+        * np.clip((-1.18 - _cy) / 0.28, 0.0, 1.0)
+        * np.clip((_cz - 10.8) / 0.5, 0.0, 1.0)
+    )
+
+    _crev_dip = np.clip(
+        (0.17 * _crev_alar + 0.15 * _crev_supra + 0.16 * _crev_canthus + 0.16 * _crev_comm + 0.13 * _crev_phil) * _sv,
+        0.0,
+        0.22,
+    )
+    ao_face_eff = np.clip(ao_face_eff * (1.0 - _crev_dip), 0.22, 1.0)
+    # Subtle warm-shadow albedo accent strictly inside deep creases (never touches cheek_ref)
+    _crev_alb_w = np.clip(_crev_dip * 0.42, 0.0, 0.085)[..., None]
+    _crev_tint = face_albedo * np.array([0.42, 0.28, 0.24], dtype=np.float32)[None, None, :]
+    face_albedo = np.clip(face_albedo * (1.0 - _crev_alb_w) + _crev_tint * _crev_alb_w, 0.0, 1.0)
+
     if lashline_strength > 1e-4:
         ll_path = masks_dir / "upper_lashline_face.png"
         if ll_path.exists():
@@ -1049,17 +1145,22 @@ def compose_ict_skin_pbr(
         hl_face_path = masks_dir / f"hairline_{hairline_style}_face.png"
         if hl_face_path.exists():
             hl_m = _load_gray(hl_face_path, fres) * cheek_guard * fm["skin_valid"]
-            hl_gain = 0.72 if hairline_style == "full" else (0.50 if hairline_style == "receding" else 0.24)
-            hl_w = np.clip(hl_m * hl_gain, 0.0, 0.76)[..., None]
+            # Attenuate lower temple/sideburn corners so hairline never paints a grey marker block on cheek skin
+            sideburn_fade = np.clip((assets["face_xyz"][..., 1] - 7.0) / 1.8, 0.0, 1.0)
+            hl_m = hl_m * sideburn_fade
+            hl_gain = 0.36 if hairline_style == "full" else (0.28 if hairline_style == "receding" else 0.18)
+            hl_w = np.clip(hl_m * hl_gain, 0.0, 0.42)[..., None]
             face_albedo = face_albedo * (1.0 - hl_w) + hl_col[None, None, :] * hl_w
-            face_rough = np.clip(face_rough + hl_m * 0.14, 0.34, 0.95)
+            # Force painted hairline scalp strictly matte (prevents bowling-ball skin specular!)
+            face_rough = np.clip(np.maximum(face_rough, 0.92 * hl_m), 0.34, 0.96)
         scalp_bh_path = masks_dir / "scalp_backhead.png"
         if scalp_bh_path.exists():
             sc_m = _load_gray(scalp_bh_path, bhres) * bh_outer
-            sc_gain = 0.26 if hairline_style == "infant" else (0.64 if hairline_style == "receding" else 0.80)
-            sc_w = np.clip(sc_m * sc_gain, 0.0, 0.84)[..., None]
+            sc_gain = 0.24 if hairline_style == "infant" else (0.58 if hairline_style == "receding" else 0.72)
+            sc_w = np.clip(sc_m * sc_gain, 0.0, 0.78)[..., None]
             bh_albedo = bh_albedo * (1.0 - sc_w) + hl_col[None, None, :] * sc_w
-            bh_rough = np.clip(bh_rough + sc_m * 0.12, 0.34, 0.95)
+            # Force back/top painted scalp strictly matte
+            bh_rough = np.clip(np.maximum(bh_rough, 0.94 * sc_m), 0.34, 0.96)
 
     # 7b. Plan 3 (v4) Phase 2 per-style forehead/temple hair AO shadow (strictly zero on cheek_ref)
     if hair_style and hair_style != "none":
@@ -1076,10 +1177,10 @@ def compose_ict_skin_pbr(
     # 7c. Plan 3 (v4) Phase 2 facial hair stubble/follicle underlay (strictly zero on cheek_ref & lips)
     if beard_style and beard_style != "none":
         stub_map = {
-            "stubble": ("stubble_light.png", 0.38, 0.08),
-            "short": ("stubble_full.png", 0.42, 0.09),
-            "goatee": ("stubble_goatee.png", 0.44, 0.09),
-            "full": ("stubble_full.png", 0.56, 0.11),
+            "stubble": ("stubble_light.png", 0.28, 0.08),
+            "short": ("stubble_full.png", 0.24, 0.08),
+            "goatee": ("stubble_goatee.png", 0.26, 0.08),
+            "full": ("stubble_full.png", 0.34, 0.10),
         }
         entry = stub_map.get(str(beard_style))
         if entry is not None:
@@ -1099,9 +1200,9 @@ def compose_ict_skin_pbr(
                 face_albedo = face_albedo * (1.0 - st_w) + bd_rgb[None, None, :] * st_w
                 face_rough = np.clip(face_rough + st_m * rough_add, 0.34, 0.96)
                 ao_face_eff = np.clip(ao_face_eff * (1.0 - st_m * 0.14), 0.22, 1.0)
-                # Subtle 2K follicle micro-normal relief so stubble catches light across individual hairs
-                fol_n = _height_field_to_normal(st_m, strength=1.5)
-                face_n = _blend_normals_whiteout(face_n, fol_n, weight=0.35)
+                # Subtle 2K follicle micro-normal relief so stubble catches light cleanly without blotchiness
+                fol_n = _height_field_to_normal(st_m, strength=1.2)
+                face_n = _blend_normals_whiteout(face_n, fol_n, weight=0.22)
 
     # Pack metallicRoughness = (R=ao, G=roughness, B=0) and ao_sss = (R=ao, G=curvature, B=thickness)
     ao_face_u8 = np.clip(np.round(ao_face_eff * 255.0), 0, 255).astype(np.uint8)
@@ -1142,6 +1243,7 @@ def compose_ict_skin_pbr(
 
     meta_out = {
         "normal_scale": normal_scale,
+        "micro_detail_strength": micro_detail_strength,
         "sss_strength": sss_strength,
         "sss_tint_rgb": list(sss_tint),
         "clearcoat_strength": clearcoat_strength,
@@ -1176,6 +1278,7 @@ def compose_ict_skin_pbr(
         backhead_metallic_roughness=bh_mr_im,
         backhead_ao_sss=bh_ao_sss_im,
         normal_scale=normal_scale,
+        micro_detail_strength=micro_detail_strength,
         sss_strength=sss_strength,
         sss_tint_rgb=sss_tint,
         clearcoat_strength=clearcoat_strength,
@@ -1228,6 +1331,7 @@ def export_ict_skin_preview_glb(
 
     skin_params_meta = {
         "normal_scale": float(skin_pbr.normal_scale),
+        "micro_detail_strength": float(skin_pbr.micro_detail_strength),
         "sss_strength": float(skin_pbr.sss_strength if sss_enabled else 0.0),
         "sss_tint": list(skin_pbr.sss_tint_rgb),
         "sss_aux_in_ao": True,

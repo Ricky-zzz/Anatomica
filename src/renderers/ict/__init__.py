@@ -84,6 +84,7 @@ from src.renderers.ict.skin_pbr import (
     compose_ict_skin_pbr,
     export_ict_skin_preview_glb,
     ict_skin_assets_available,
+    skin_micro_detail_strength_for_age,
     skin_normal_scale_for_age,
 )
 
@@ -157,5 +158,6 @@ __all__ = [
     "resolve_ict_age_years",
     "resolve_ict_cue_anchors",
     "rotate_points_about_pivot",
+    "skin_micro_detail_strength_for_age",
     "skin_normal_scale_for_age",
 ]

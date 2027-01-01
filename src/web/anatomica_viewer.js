@@ -141,12 +141,78 @@ function convertVertexColorsSRGBToLinear(geometry) {
   return true;
 }
 
-function applySkinSSSShader(mat, skinParams) {
+function createMicroDetailTextures(renderer) {
+  const maxAniso = Math.min(renderer?.capabilities?.getMaxAnisotropy?.() || 1, 4);
+  const makeFallback = () => {
+    const data = new Uint8Array([128, 128, 255, 255]);
+    const tex = new THREE.DataTexture(data, 1, 1, THREE.RGBAFormat);
+    tex.wrapS = THREE.RepeatWrapping;
+    tex.wrapT = THREE.RepeatWrapping;
+    tex.colorSpace = THREE.NoColorSpace;
+    tex.userData = { _anatomicaSharedTexture: true, _isFallback: true };
+    tex.needsUpdate = true;
+    return tex;
+  };
+  const fallbackPore = makeFallback();
+  const fallbackLip = makeFallback();
+
+  const ctx = {
+    poreTex: fallbackPore,
+    lipTex: fallbackLip,
+    loaded: false,
+    promise: null,
+    dispose() {
+      if (ctx.poreTex) ctx.poreTex.dispose();
+      if (ctx.lipTex) ctx.lipTex.dispose();
+      if (fallbackPore !== ctx.poreTex) fallbackPore.dispose();
+      if (fallbackLip !== ctx.lipTex) fallbackLip.dispose();
+    },
+  };
+
+  const texLoader = new THREE.TextureLoader();
+  const loadOne = (url, assignFn) =>
+    new Promise((resolve) => {
+      texLoader.load(
+        url,
+        (tex) => {
+          tex.wrapS = THREE.RepeatWrapping;
+          tex.wrapT = THREE.RepeatWrapping;
+          tex.colorSpace = THREE.NoColorSpace;
+          tex.anisotropy = maxAniso;
+          tex.flipY = true;
+          tex.userData = { _anatomicaSharedTexture: true };
+          tex.needsUpdate = true;
+          assignFn(tex);
+          resolve(true);
+        },
+        undefined,
+        () => resolve(false)
+      );
+    });
+
+  ctx.promise = Promise.all([
+    loadOne('/vendor/textures/skin_micro_pores_normal.png', (t) => {
+      ctx.poreTex = t;
+    }),
+    loadOne('/vendor/textures/lip_micro_lines_normal.png', (t) => {
+      ctx.lipTex = t;
+    }),
+  ]).then(() => {
+    ctx.loaded = true;
+    return ctx;
+  });
+
+  return ctx;
+}
+
+function applySkinSSSShader(mat, skinParams, detailCtx = null, { isFace = true } = {}) {
   const sssStrength = typeof skinParams.sss_strength === 'number' ? skinParams.sss_strength : 0.58;
   const sssTintArr = Array.isArray(skinParams.sss_tint) && skinParams.sss_tint.length === 3
     ? skinParams.sss_tint
     : [1.0, 0.34, 0.22];
   const sssAuxInAo = skinParams.sss_aux_in_ao !== false ? 1.0 : 0.0;
+  const microDetailStrength =
+    typeof skinParams.micro_detail_strength === 'number' ? skinParams.micro_detail_strength : 0.24;
 
   const uniforms = {
     uSkinSssStrength: { value: sssStrength },
@@ -154,15 +220,23 @@ function applySkinSSSShader(mat, skinParams) {
     uSkinSssAuxInAo: { value: sssAuxInAo },
     uBrowRaiseL: { value: 0.0 },
     uBrowRaiseR: { value: 0.0 },
+    uMicroPoreMap: { value: detailCtx?.poreTex || null },
+    uLipDetailMap: { value: detailCtx?.lipTex || null },
+    uMicroDetailStrength: { value: microDetailStrength },
+    uIsFaceSkin: { value: isFace ? 1.0 : 0.0 },
   };
   mat.userData._sssUniforms = uniforms;
-  mat.customProgramCacheKey = () => 'anatomica_skin_sss_v2';
+  mat.customProgramCacheKey = () => 'anatomica_skin_sss_v4';
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uSkinSssStrength = uniforms.uSkinSssStrength;
     shader.uniforms.uSkinSssTint = uniforms.uSkinSssTint;
     shader.uniforms.uSkinSssAuxInAo = uniforms.uSkinSssAuxInAo;
     shader.uniforms.uBrowRaiseL = uniforms.uBrowRaiseL;
     shader.uniforms.uBrowRaiseR = uniforms.uBrowRaiseR;
+    shader.uniforms.uMicroPoreMap = uniforms.uMicroPoreMap;
+    shader.uniforms.uLipDetailMap = uniforms.uLipDetailMap;
+    shader.uniforms.uMicroDetailStrength = uniforms.uMicroDetailStrength;
+    shader.uniforms.uIsFaceSkin = uniforms.uIsFaceSkin;
 
     const sssPars = /* glsl */ `
 uniform float uSkinSssStrength;
@@ -170,6 +244,10 @@ uniform vec3 uSkinSssTint;
 uniform float uSkinSssAuxInAo;
 uniform float uBrowRaiseL;
 uniform float uBrowRaiseR;
+uniform sampler2D uMicroPoreMap;
+uniform sampler2D uLipDetailMap;
+uniform float uMicroDetailStrength;
+uniform float uIsFaceSkin;
 vec2 gAnatomicaSkinAux;
 
 void RE_Direct_AnatomicaSkin(
@@ -193,7 +271,17 @@ void RE_Direct_AnatomicaSkin(
   #ifdef USE_SHEEN
     sheenSpecularDirect += irradiance * BRDF_Sheen( directLight.direction, geometryViewDir, geometryNormal, material.sheenColor, material.sheenRoughness );
   #endif
-  reflectedLight.directSpecular += irradiance * BRDF_GGX( directLight.direction, geometryViewDir, geometryNormal, material );
+  // Dual-Lobe GGX Skin Specular: broad epidermal velvet + tight sebum/pore micro-glint
+  // Smoothly gate tight lobe off high-roughness matte zones (painted scalp/hairline >= 0.90) so scalps never shine!
+  float tightMask = 1.0 - smoothstep( 0.76, 0.90, material.roughness );
+  PhysicalMaterial matBroad = material;
+  matBroad.roughness = clamp( material.roughness * 1.18, 0.35, 0.96 );
+  PhysicalMaterial matTight = material;
+  matTight.roughness = clamp( material.roughness * 0.46, 0.16, 0.55 );
+  reflectedLight.directSpecular += irradiance * (
+    mix( 1.0, 0.72, tightMask ) * BRDF_GGX( directLight.direction, geometryViewDir, geometryNormal, matBroad ) +
+    ( 0.28 * tightMask ) * BRDF_GGX( directLight.direction, geometryViewDir, geometryNormal, matTight )
+  );
 
   float curv = clamp( gAnatomicaSkinAux.x, 0.0, 1.0 );
   float thin = clamp( gAnatomicaSkinAux.y, 0.0, 1.0 );
@@ -229,6 +317,35 @@ void RE_Direct_AnatomicaSkin(
       '#include <lights_physical_pars_fragment>\n' + sssPars
     );
 
+    const microDetailHook = /* glsl */ `
+#if defined( USE_NORMALMAP_TANGENTSPACE ) && defined( USE_MAP )
+  {
+    // Verified ICT M_Face glTF UV lip bounds: u in [0.377..0.623], v in [0.483..0.652], center (0.500, 0.566)
+    vec2 lipDelta = ( vMapUv - vec2( 0.500, 0.566 ) ) / vec2( 0.126, 0.086 );
+    float lipMask = uIsFaceSkin * ( 1.0 - smoothstep( 0.62, 1.04, length( lipDelta ) ) );
+    // Age-gated pores masked cleanly off lips; subtle anisotropic vertical lines strictly inside lips
+    float poreW = uMicroDetailStrength * mix( 0.50, 1.0, uIsFaceSkin ) * ( 1.0 - lipMask );
+    float lipW = mix( 0.24, 0.50, clamp( uMicroDetailStrength * 1.4, 0.0, 1.0 ) ) * lipMask;
+    if ( poreW > 0.002 || lipW > 0.002 ) {
+      vec3 baseN = normalize( mapN );
+      vec3 poreN = texture2D( uMicroPoreMap, vMapUv * 18.0 ).xyz * 2.0 - 1.0;
+      vec3 lipN = texture2D( uLipDetailMap, vMapUv * vec2( 14.0, 9.0 ) ).xyz * 2.0 - 1.0;
+      // Whiteout tangent-space blending
+      vec3 blendedN = normalize( vec3(
+        baseN.xy + poreN.xy * poreW + lipN.xy * lipW,
+        baseN.z * mix( 1.0, max( poreN.z, 0.1 ), clamp( poreW, 0.0, 1.0 ) )
+                * mix( 1.0, max( lipN.z, 0.1 ), clamp( lipW, 0.0, 1.0 ) )
+      ) );
+      normal = normalize( tbn * blendedN );
+    }
+  }
+#endif
+`;
+    shader.fragmentShader = shader.fragmentShader.replace(
+      '#include <normal_fragment_maps>',
+      '#include <normal_fragment_maps>\n' + microDetailHook
+    );
+
     const sssBegin = /* glsl */ `
 gAnatomicaSkinAux = vec2( 0.5, 0.25 );
 #ifdef USE_AOMAP
@@ -238,7 +355,7 @@ gAnatomicaSkinAux = vec2( 0.5, 0.25 );
 #endif
 #ifdef USE_MAP
   // Dynamic forehead expression wrinkle shading strictly on M_Face forehead band (glTF V in [0.05..0.21])
-  if ( ( uBrowRaiseL + uBrowRaiseR ) > 0.01 ) {
+  if ( uIsFaceSkin > 0.5 && ( uBrowRaiseL + uBrowRaiseR ) > 0.01 ) {
     float fhU = vMapUv.x;
     float fhV = vMapUv.y;
     float fhBand = smoothstep( 0.05, 0.095, fhV ) * smoothstep( 0.215, 0.175, fhV )
@@ -263,15 +380,102 @@ gAnatomicaSkinAux = vec2( 0.5, 0.25 );
   };
 }
 
+function applyIrisParallaxShader(mat) {
+  mat.customProgramCacheKey = () => 'anatomica_iris_parallax_v4';
+  mat.onBeforeCompile = (shader) => {
+    const irisMapHook = /* glsl */ `
+#ifdef USE_MAP
+  vec2 irisUv = vMapUv;
+  vec3 gIrisT = vec3( 1.0, 0.0, 0.0 );
+  vec3 gIrisB = vec3( 0.0, 1.0, 0.0 );
+  #ifdef FLAT_SHADED
+    vec3 gIrisN = normalize( cross( dFdx( vViewPosition ), dFdy( vViewPosition ) ) );
+  #else
+    vec3 gIrisN = normalize( vNormal );
+    #ifdef DOUBLE_SIDED
+      gIrisN *= ( gl_FrontFacing ? 1.0 : -1.0 );
+    #endif
+  #endif
+  float gIrisValid = 0.0;
+  float gIrisR = 1.0;
+  if ( vMapUv.x >= 0.22 ) {
+    vec2 dc = vMapUv - vec2( 0.50, 0.50 );
+    gIrisR = length( dc );
+    if ( gIrisR < 0.47 ) {
+      vec3 dPdx = dFdx( -vViewPosition );
+      vec3 dPdy = dFdy( -vViewPosition );
+      vec2 dUVdx = dFdx( vMapUv );
+      vec2 dUVdy = dFdy( vMapUv );
+      float det = dUVdx.x * dUVdy.y - dUVdy.x * dUVdx.y;
+      if ( abs( det ) > 1e-7 ) {
+        float invDet = 1.0 / det;
+        vec3 rawT = ( dPdx * dUVdy.y - dPdy * dUVdx.y ) * invDet;
+        vec3 rawB = ( dPdy * dUVdx.x - dPdx * dUVdy.x ) * invDet;
+        vec3 pT = rawT - gIrisN * dot( rawT, gIrisN );
+        vec3 pB = rawB - gIrisN * dot( rawB, gIrisN );
+        float lenT = length( pT );
+        float lenB = length( pB );
+        if ( lenT > 1e-5 && lenB > 1e-5 ) {
+          gIrisT = pT / lenT;
+          gIrisB = pB / lenB;
+          gIrisValid = 1.0;
+          // Anterior-chamber Snell refraction parallax (cornea IOR = 1.376, tapered smoothly to 0 at limbus r>=0.46)
+          vec3 Vdir = normalize( vViewPosition );
+          vec3 refr = refract( -Vdir, gIrisN, 1.0 / 1.376 );
+          float refrZ = max( abs( dot( refr, gIrisN ) ), 0.28 );
+          float taper = 1.0 - smoothstep( 0.24, 0.46, gIrisR );
+          float parallaxDepth = 0.042;
+          vec2 shift = vec2( dot( refr, gIrisT ), dot( refr, gIrisB ) ) / refrZ * ( parallaxDepth * taper );
+          float sLen = length( shift );
+          if ( sLen > 0.045 ) shift *= 0.045 / sLen;
+          irisUv = clamp( vMapUv + shift, vec2( 0.225, 0.01 ), vec2( 0.99, 0.99 ) );
+        }
+      }
+    }
+  }
+  vec4 sampledDiffuseColor = texture2D( map, irisUv );
+  diffuseColor *= sampledDiffuseColor;
+#endif
+`;
+    shader.fragmentShader = shader.fragmentShader.replace(
+      '#include <map_fragment>',
+      irisMapHook
+    );
+
+    const irisCausticHook = /* glsl */ `
+#if NUM_DIR_LIGHTS > 0 && defined( USE_MAP )
+  if ( gIrisValid > 0.5 && gIrisR > 0.11 && gIrisR < 0.44 ) {
+    vec3 lDir = normalize( directionalLights[ 0 ].direction );
+    vec2 lTan = vec2( dot( lDir, gIrisT ), dot( lDir, gIrisB ) );
+    float lTanLen = length( lTan );
+    if ( lTanLen > 0.05 ) {
+      vec2 lTanU = lTan / lTanLen;
+      vec2 pRadU = ( irisUv - vec2( 0.50, 0.50 ) ) / max( length( irisUv - vec2( 0.50, 0.50 ) ), 1e-4 );
+      // Opposing-side corneal caustic scatter: light entering one side brightens opposite stroma
+      float opp = pow( saturate( dot( -lTanU, pRadU ) ), 2.0 );
+      float ringEnv = smoothstep( 0.11, 0.20, gIrisR ) * ( 1.0 - smoothstep( 0.34, 0.44, gIrisR ) );
+      vec3 keyClamped = min( directionalLights[ 0 ].color, vec3( 1.25 ) );
+      outgoingLight += diffuseColor.rgb * keyClamped * ( opp * ringEnv * 0.28 );
+    }
+  }
+#endif
+`;
+    shader.fragmentShader = shader.fragmentShader.replace(
+      '#include <opaque_fragment>',
+      irisCausticHook + '\n#include <opaque_fragment>'
+    );
+  };
+}
+
 function applyHairAnisotropicSheenShader(mat, { isBeard = false } = {}) {
   // Seam-free UV-tangent Kajiya-Kay dual-lobe sheen + subtle edge rim scatter (WebGL2, HDR-safe)
   mat.customProgramCacheKey = () => (isBeard ? 'anatomica_beard_aniso_v3' : 'anatomica_hair_aniso_v3');
   mat.onBeforeCompile = (shader) => {
     const exp1 = isBeard ? '64.0' : '92.0';
-    const w1 = isBeard ? '0.022' : '0.048';
+    const w1 = isBeard ? '0.036' : '0.082';
     const exp2 = isBeard ? '24.0' : '30.0';
-    const w2 = isBeard ? '0.026' : '0.056';
-    const rimW = isBeard ? '0.032' : '0.075';
+    const w2 = isBeard ? '0.042' : '0.092';
+    const rimW = isBeard ? '0.045' : '0.090';
     const hairPars = /* glsl */ `
 float anatomicaStrandSpec( vec3 T, vec3 H, float expVal ) {
   float dotTH = dot( T, H );
@@ -321,9 +525,9 @@ float anatomicaStrandSpec( vec3 T, vec3 H, float expVal ) {
     vec3 t2 = normalize( hairT + hairN * ( -0.15 + shiftJitter * 1.1 ) );
     float wrapNL = saturate( dot( hairN, hairL ) * 0.55 + 0.45 );
     float hairLuma = dot( diffuseColor.rgb, vec3( 0.2126, 0.7152, 0.0722 ) );
-    float lumaScale = mix( 0.35, 1.0, saturate( hairLuma * 4.5 ) );
+    float lumaScale = mix( 0.55, 1.0, saturate( hairLuma * 4.5 ) );
     float spec1 = anatomicaStrandSpec( t1, hairH, ${exp1} ) * ${w1} * lumaScale;
-    float spec2 = anatomicaStrandSpec( t2, hairH, ${exp2} ) * ${w2} * mix( 0.45, 1.0, saturate( hairLuma * 3.5 ) );
+    float spec2 = anatomicaStrandSpec( t2, hairH, ${exp2} ) * ${w2} * mix( 0.58, 1.0, saturate( hairLuma * 3.5 ) );
     vec3 primaryCol = mix( vec3( 1.0, 0.96, 0.92 ), diffuseColor.rgb * 2.8 + vec3( 0.08 ), 0.55 );
     vec3 secondaryCol = diffuseColor.rgb * 2.4 + vec3( 0.03 );
     vec3 kkSpec = ( spec1 * primaryCol + spec2 * secondaryCol ) * keyCol * wrapNL;
@@ -346,7 +550,7 @@ float anatomicaStrandSpec( vec3 T, vec3 H, float expVal ) {
   };
 }
 
-function createMaterialForTag(tag, obj) {
+function createMaterialForTag(tag, obj, detailCtx = null) {
   const origMat = obj.material || {};
   const hasVertexColor = Boolean(obj.geometry?.attributes?.color);
   const baseColor = origMat.color ? origMat.color.clone() : new THREE.Color(0xffffff);
@@ -360,9 +564,10 @@ function createMaterialForTag(tag, obj) {
   switch (tag) {
     case 'skin': {
       if (skinParams) {
+        const isFace = obj.name === 'M_Face' || obj.parent?.name === 'M_Face';
         const nScale = typeof skinParams.normal_scale === 'number' ? skinParams.normal_scale : 0.24;
-        const aoInt = typeof skinParams.ao_intensity === 'number' ? skinParams.ao_intensity : 0.28;
-        const ccVal = typeof skinParams.clearcoat === 'number' ? skinParams.clearcoat : 0.14;
+        const aoInt = typeof skinParams.ao_intensity === 'number' ? skinParams.ao_intensity : 0.30;
+        const ccVal = typeof skinParams.clearcoat === 'number' ? skinParams.clearcoat : 0.0;
         const ccRough = ccVal > 0.18 ? Math.max(0.14, 0.50 - (ccVal - 0.14) * 1.1) : 0.50;
         const specInt = typeof skinParams.specular_intensity === 'number' ? skinParams.specular_intensity : 0.22;
         const mat = new THREE.MeshPhysicalMaterial({
@@ -372,7 +577,7 @@ function createMaterialForTag(tag, obj) {
           normalScale: new THREE.Vector2(nScale, nScale),
           roughnessMap: origMat.roughnessMap || null,
           aoMap: origMat.aoMap || null,
-          aoMapIntensity: origMat.aoMap ? Math.min(aoInt, 0.28) : 0.0,
+          aoMapIntensity: origMat.aoMap ? Math.min(aoInt, 0.34) : 0.0,
           roughness: origMat.roughnessMap ? 1.0 : 0.70,
           metalness: 0.0,
           clearcoat: ccVal,
@@ -386,7 +591,7 @@ function createMaterialForTag(tag, obj) {
           envMapIntensity: 0.38,
           side: origMat.side ?? THREE.FrontSide,
         });
-        applySkinSSSShader(mat, skinParams);
+        applySkinSSSShader(mat, skinParams, detailCtx, { isFace });
         obj.castShadow = true;
         obj.receiveShadow = true;
         return mat;
@@ -494,6 +699,9 @@ function createMaterialForTag(tag, obj) {
         envMapIntensity: 0.22,
         side: THREE.FrontSide,
       });
+      if (origMat.map) {
+        applyIrisParallaxShader(mat);
+      }
       obj.castShadow = false;
       obj.receiveShadow = false;
       obj.renderOrder = 0;
@@ -700,13 +908,13 @@ function createMaterialForTag(tag, obj) {
         transparent: false,
         depthWrite: true,
         alphaToCoverage: true,
-        roughness: origMat.roughnessMap ? 1.0 : (isBeard ? 0.68 : 0.60),
+        roughness: origMat.roughnessMap ? 1.0 : (isBeard ? 0.78 : 0.70),
         metalness: 0.0,
-        specularIntensity: isBeard ? 0.28 : 0.42,
+        specularIntensity: isBeard ? 0.14 : 0.22,
         sheen: isBeard ? 0.04 : 0.05,
-        sheenRoughness: isBeard ? 0.78 : 0.70,
+        sheenRoughness: isBeard ? 0.78 : 0.72,
         sheenColor: sheenCol,
-        envMapIntensity: isBeard ? 0.16 : 0.22,
+        envMapIntensity: isBeard ? 0.10 : 0.12,
         side: THREE.DoubleSide,
       });
       applyHairAnisotropicSheenShader(coreMat, { isBeard });
@@ -736,13 +944,13 @@ function createMaterialForTag(tag, obj) {
         polygonOffset: true,
         polygonOffsetFactor: -0.5,
         polygonOffsetUnits: -0.5,
-        roughness: origMat.roughnessMap ? 1.0 : (isBeard ? 0.68 : 0.60),
+        roughness: origMat.roughnessMap ? 1.0 : (isBeard ? 0.78 : 0.70),
         metalness: 0.0,
-        specularIntensity: isBeard ? 0.28 : 0.42,
+        specularIntensity: isBeard ? 0.14 : 0.22,
         sheen: isBeard ? 0.04 : 0.05,
-        sheenRoughness: isBeard ? 0.78 : 0.70,
+        sheenRoughness: isBeard ? 0.78 : 0.72,
         sheenColor: sheenCol,
-        envMapIntensity: isBeard ? 0.16 : 0.22,
+        envMapIntensity: isBeard ? 0.10 : 0.12,
         side: THREE.DoubleSide,
       });
       applyHairAnisotropicSheenShader(wispMat, { isBeard });
@@ -753,7 +961,7 @@ function createMaterialForTag(tag, obj) {
 
     case 'eyebrows': {
       if (!origMat.map) {
-        // Phase 4 ICT 3D individual hair-strand eyebrow geometry
+        // Untextured fallback
         const mat = new THREE.MeshPhysicalMaterial({
           color: baseColor,
           roughness: 0.68,
@@ -768,23 +976,56 @@ function createMaterialForTag(tag, obj) {
         obj.receiveShadow = true;
         return mat;
       }
-      const mat = new THREE.MeshPhysicalMaterial({
+      // Plan 3 / v4 Phase 3 dual-pass feathered-alpha eyebrow cards (core alphaToCoverage + soft wispy edge pass)
+      const sheenCol = new THREE.Color(0x5a4c42);
+      const coreMat = new THREE.MeshPhysicalMaterial({
         color: baseColor,
         map: origMat.map || null,
-        transparent: true,
-        opacity: origMat.opacity ?? 1.0,
-        depthWrite: false,
-        roughness: 0.72,
+        normalMap: origMat.normalMap || null,
+        normalScale: new THREE.Vector2(0.55, 0.55),
+        alphaTest: 0.54,
+        transparent: false,
+        depthWrite: true,
+        alphaToCoverage: true,
+        roughness: 0.66,
         metalness: 0.0,
-        sheen: 0.14,
-        sheenRoughness: 0.7,
-        envMapIntensity: 0.7,
+        specularIntensity: 0.26,
+        sheen: 0.04,
+        sheenRoughness: 0.76,
+        sheenColor: sheenCol,
+        envMapIntensity: 0.16,
         side: THREE.DoubleSide,
       });
+      applyHairAnisotropicSheenShader(coreMat, { isBeard: true });
       obj.castShadow = false;
       obj.receiveShadow = true;
       obj.renderOrder = 2;
-      return mat;
+
+      const wispMat = new THREE.MeshPhysicalMaterial({
+        color: baseColor,
+        map: origMat.map || null,
+        normalMap: origMat.normalMap || null,
+        normalScale: new THREE.Vector2(0.50, 0.50),
+        alphaTest: 0.01,
+        transparent: true,
+        depthWrite: false,
+        opacity: 0.92,
+        polygonOffset: true,
+        polygonOffsetFactor: -0.5,
+        polygonOffsetUnits: -0.5,
+        roughness: 0.66,
+        metalness: 0.0,
+        specularIntensity: 0.26,
+        sheen: 0.04,
+        sheenRoughness: 0.76,
+        sheenColor: sheenCol,
+        envMapIntensity: 0.16,
+        side: THREE.DoubleSide,
+      });
+      applyHairAnisotropicSheenShader(wispMat, { isBeard: true });
+      wispMat.userData = { ...(origMat?.userData || {}), anatomica_material: 'eyebrows_wisps' };
+      obj.userData._anatomicaDualPassWisp = { mat: wispMat, isBeard: true, tag: 'eyebrows' };
+      return coreMat;
     }
 
     case 'eyelashes': {
@@ -861,15 +1102,16 @@ function createMaterialForTag(tag, obj) {
         color: baseColor,
         map: origMat.map || null,
         normalMap: origMat.normalMap || null,
+        normalScale: new THREE.Vector2(1.45, 1.45),
         roughnessMap: origMat.roughnessMap || null,
         aoMap: origMat.aoMap || null,
-        aoMapIntensity: origMat.aoMap ? 0.65 : 0.0,
+        aoMapIntensity: origMat.aoMap ? 0.86 : 0.0,
         roughness: origMat.roughnessMap ? 1.0 : 0.88,
         metalness: 0.0,
         sheen: 0.36,
         sheenRoughness: 0.86,
         sheenColor: new THREE.Color(0xd8dde4),
-        envMapIntensity: 0.75,
+        envMapIntensity: 0.45,
         side: THREE.DoubleSide,
       });
       obj.castShadow = true;
@@ -943,7 +1185,7 @@ function buildRigDefaults(assetExtras) {
   };
 }
 
-export function upgradeGltfMaterials(root) {
+export function upgradeGltfMaterials(root, detailCtx = null) {
   const summary = {
     hasShirt: false,
     parts: [],
@@ -976,7 +1218,7 @@ export function upgradeGltfMaterials(root) {
 
     const tag = resolveMaterialTag(obj);
     const oldMat = obj.material;
-    const nextMat = createMaterialForTag(tag, obj);
+    const nextMat = createMaterialForTag(tag, obj, detailCtx);
     if (nextMat) {
       nextMat.userData = { ...(oldMat?.userData || {}), ...nextMat.userData, anatomica_material: tag || 'legacy_vertex' };
       const isFaceNode = obj.name === 'M_Face' || obj.parent?.name === 'M_Face';
@@ -1035,7 +1277,9 @@ export function disposeObject3DResources(root) {
     for (const m of mats) {
       materials.add(m);
       for (const val of Object.values(m)) {
-        if (val && val.isTexture) textures.add(val);
+        if (val && val.isTexture && !val.userData?._anatomicaSharedTexture) {
+          textures.add(val);
+        }
       }
     }
   });
@@ -1153,6 +1397,7 @@ export function createAnatomicaViewer(container, options = {}) {
   let studioVignetteTex = null;
   let currentLightingMode = 'clinical';
   let activeEnvSource = 'room';
+  const microDetailCtx = createMicroDetailTextures(renderer);
 
   scene.environment = roomEnvTarget.texture;
   scene.environmentIntensity = options.environmentIntensity ?? ANATOMICA_VIEWER_CONFIG.environmentIntensity;
@@ -1309,13 +1554,21 @@ export function createAnatomicaViewer(container, options = {}) {
   };
 
   const whenEnvironmentReady = () => {
-    if (currentLightingMode !== 'studio' || hdriEnvTarget !== null) {
-      return Promise.resolve(activeEnvSource);
-    }
-    if (activeEnvSource === 'room_fallback') {
-      return Promise.resolve('room_fallback');
-    }
-    return hdriLoadPromise || ensureHdriEnvLoaded(ANATOMICA_LIGHTING_PRESETS.studio.hdriUrl);
+    const envP =
+      currentLightingMode !== 'studio' || hdriEnvTarget !== null
+        ? Promise.resolve(activeEnvSource)
+        : activeEnvSource === 'room_fallback'
+          ? Promise.resolve('room_fallback')
+          : hdriLoadPromise || ensureHdriEnvLoaded(ANATOMICA_LIGHTING_PRESETS.studio.hdriUrl);
+    return Promise.all([envP, microDetailCtx.promise]).then(([envRes]) => {
+      if (skinUniforms.length > 0) {
+        for (const u of skinUniforms) {
+          if (u.uMicroPoreMap && microDetailCtx.poreTex) u.uMicroPoreMap.value = microDetailCtx.poreTex;
+          if (u.uLipDetailMap && microDetailCtx.lipTex) u.uLipDetailMap.value = microDetailCtx.lipTex;
+        }
+      }
+      return envRes;
+    });
   };
 
   const initialLightingMode = options.lightingMode ?? (interactive ? 'studio' : 'clinical');
@@ -1517,7 +1770,7 @@ export function createAnatomicaViewer(container, options = {}) {
         glbUrl,
         (gltf) => {
           disposeCurrentModel();
-          const summary = upgradeGltfMaterials(gltf.scene);
+          const summary = upgradeGltfMaterials(gltf.scene, microDetailCtx);
           currentRig = buildRigDefaults(gltf.asset?.extras);
           morphBindings = summary.morphBindings || [];
           skinUniforms = summary.skinUniforms || [];
@@ -1565,6 +1818,7 @@ export function createAnatomicaViewer(container, options = {}) {
       studioVignetteTex = null;
     }
     pmremGenerator.dispose();
+    microDetailCtx.dispose();
   };
 
   if (interactive) {

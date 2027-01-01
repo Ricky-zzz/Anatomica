@@ -1,6 +1,6 @@
 # Anatomica — Plan 3: AAA WebGL2 Portrait Fidelity & Post-Generation Face Customizer (v4)
 
-> **Status:** **Planned & Locked on Branch `feat/3d-v4-aaa` (Branched from `main` / tag `v3-final` at `0cc0ce8`).**
+> **Status:** **Phases 1, 2 & 3 Complete and Visually Signed Off on Branch `feat/3d-v4-aaa` (Branched from `main` / tag `v3-final` at `0cc0ce8`); Phase 4 (Face Customizer) Deferred to [additional.md](additional.md) Alongside Phase 7 Animations; Ready for Phase 5 (`v4-final` Verification Gate & Faculty Review).**
 > **Predecessor:** [plan2.md](plan2.md) (**Plan 2 / Arm 2 v3**) is **merged into `main` and tagged `v3-final`** (`97/97` `pytest` tests passing; Dual 3D Gate passed: `topiq_nr-face` `0.7630` vs v2 `0.7479` vs v1 `0.6808`, Monk 1–10 rendered mean $\Delta E_{00} = 2.578$, `60.7 FPS`, `837.4 ms` warm Playwright capture).
 > **Target Quality Bar:** Close **~70–85% of the visual gap** toward modern AAA character creators (e.g., *Where Winds Meet* / *Black Desert* portrait fidelity and granular facial sculpting) while preserving **100% WebGL2 universal school/hospital compatibility**, **100% open licenses**, and **60 FPS on Intel UHD 630**.
 > **Explicit Non-Goals:**
@@ -272,6 +272,9 @@ Instructor Prompt ──► LLM Parser / Expander (TraitSchema)
 
 ### Phase 4 — Post-Generation Interactive *Where Winds Meet*-Style Face Customizer
 
+> [!NOTE]
+> **Deferred to [additional.md](additional.md):** Phase 4 has been moved out of the critical path for `v4-final` faculty review and grouped with `plan2.md` Phase 7 (Nursing Informatics clinical reaction animations: breathing, coughing, seizure/adverse drug reactions). Proceed directly to **Phase 5** to verify Phases 1–3 and prepare `v4-final` for professor acceptance before integrating into Chansey HIS.
+
 **Objective:** Give instructors full freedom *after* prompt generation to either reprompt in chat OR click **`Customize`** to sculpt 25 anatomical regions live at 60 FPS, swap hair/beards/brows/eyes/Monk skin/clinical signs, save deterministically back into the run library (no LLM call), and export/import portable Preset Codes & QR Patient Cards.
 
 #### Exact Sub-Steps & File Specification
@@ -402,12 +405,12 @@ Instructor Prompt ──► LLM Parser / Expander (TraitSchema)
 
 ## 5. Acceptance Checklist (Execution Tracker)
 
-- [ ] **Phase 1:** Poly Haven CC0 `studio_small_09` HDRI + r169 `RGBELoader.js` vendored; 28° portrait telephoto lens; `2048×2048` head-fitted shadow frustum; `AgXToneMapping` Studio Portrait mode + Clinical White toggle; Phase 1 tests & visual sheet verified.
-- [ ] **Phase 2:** Dual-pass `alphaToCoverage` hair rendering + UV-tangent Kajiya-Kay sheen + `customDepthMaterial` hair shadows; per-style forehead hair AO masks; 2 flagship portrait hairstyles (`wavy_layered`, `swept_medium`) + 4 male facial hair packs (`stubble`, `short`, `goatee`, `full`); Phase 2 tests & visual sheet verified.
-- [ ] **Phase 3:** Seamless 512×512 micro-pore & lip-line detail normal shader; Dual-Lobe GGX Skin Specular + crevice AO; anterior-chamber iris parallax shader + deeper `M_EyeOcclusion`; feathered-alpha layered eyebrow cards; sculpted draped clinical bust collar; Phase 3 tests & close-up sheet verified.
-- [ ] **Phase 4:** 25-region `ict_sculpt_basis.npz` (symmetric + L/R asymmetric, rigid eyeball pivots); `GET /api/runs/{id}/sculpt-rig`, `POST /api/runs/{id}/customize`, `POST /api/presets/decode`; live 60 FPS browser sculpt engine; post-generation `Customize` drawer + portable Preset Code & QR Patient Card; Phase 4 API + Playwright tests verified.
-- [ ] **Phase 5:** All `pytest` suites green; Dual 3D Gate passes (`topiq_nr-face` > `0.7630`, Clinical Monk $\Delta E_{00} < 3.5$, `0.0 mm` drift, `>= 55–60 FPS` WebGL2); manual 6-case browser QA signed off; merged to `main` & tagged `v4-final`.
-- [ ] **Post-`v4-final` (Carried from `plan2.md`):** Live 28-case benchmark (`scripts/run_benchmark.py`), blinded faculty packets (`scripts/build_eval_packets.py`), Phase 7 Nursing Informatics reactions (breathing/coughing/seizure), Chansey HIS integration, and thesis manuscript updates.
+- [x] **Phase 1:** Poly Haven CC0 `studio_small_09` HDRI + r169 `RGBELoader.js` vendored; 28° portrait telephoto lens; `2048×2048` head-fitted shadow frustum; `AgXToneMapping` Studio Portrait mode + Clinical White toggle; Phase 1 tests & visual sheet verified.
+- [x] **Phase 2:** Dual-pass `alphaToCoverage` hair rendering + UV-tangent Kajiya-Kay sheen + `customDepthMaterial` hair shadows; per-style forehead hair AO masks; 2 flagship portrait hairstyles (`wavy_layered`, `swept_medium`) + 4 male facial hair packs (`stubble`, `short`, `goatee`, `full`); Phase 2 tests & visual sheet verified.
+- [x] **Phase 3:** Seamless 512×512 micro-pore & lip-line detail normal shader; Dual-Lobe GGX Skin Specular + crevice AO; anterior-chamber iris parallax shader + deeper `M_EyeOcclusion`; feathered-alpha layered eyebrow cards; sculpted draped clinical bust collar; Phase 3 tests, close-up sheet & hair/beard/ponytail polish verified & signed off.
+- [ ] **Phase 4 *(Deferred → [additional.md](additional.md))*:** 25-region `ict_sculpt_basis.npz` (symmetric + L/R asymmetric, rigid eyeball pivots); `GET /api/runs/{id}/sculpt-rig`, `POST /api/runs/{id}/customize`, `POST /api/presets/decode`; live 60 FPS browser sculpt engine; post-generation `Customize` drawer + portable Preset Code & QR Patient Card.
+- [ ] **Phase 5:** All Phases 1–3 `pytest` suites green; Dual 3D Gate passes (`topiq_nr-face` > `0.7630`, Clinical Monk $\Delta E_{00} < 3.5$, `0.0 mm` drift, `>= 55–60 FPS` WebGL2); manual browser QA Cases 1–5 signed off (Case 6 Customizer check deferred to `additional.md`); merged to `main` & tagged `v4-final`.
+- [ ] **Post-`v4-final` (Carried from `plan2.md` & [additional.md](additional.md)):** Live 28-case benchmark (`scripts/run_benchmark.py`), blinded faculty packets (`scripts/build_eval_packets.py`), Phase 7 Nursing Informatics reactions (breathing/coughing/seizure), Phase 4 Face Customizer (optional), Chansey HIS integration, and thesis manuscript updates.
 
 ---
 
