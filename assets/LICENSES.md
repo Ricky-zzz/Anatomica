@@ -1,6 +1,6 @@
 # Anatomica Third-Party Asset Licenses & Provenance
 
-All 3D and texture assets used in Anatomica (Plan 1 / v2 and Plan 2 / v3) follow **Option B**: **100% open-licensed assets only** (`MIT`, `CC0-1.0`, `CC-BY-4.0`, `OFL-1.1`). No academic-only or non-commercial datasets (such as `AlbedoMM`, `FFHQ-UV-Intrinsics`, or MPI `head_template.obj`) are included in the codebase or `assets/`.
+All 3D and texture assets used in Anatomica (Plan 1 / v2, Plan 2 / v3, and Plan 3 / v4) follow **Option B**: **100% open-licensed assets only** (`MIT`, `CC0-1.0`, `CC-BY-4.0`, `OFL-1.1`). No academic-only or non-commercial datasets (such as `AlbedoMM`, `FFHQ-UV-Intrinsics`, or MPI `head_template.obj`) are included in the codebase or `assets/`.
 
 Third-party binaries under `assets/third_party/` are gitignored and reproduced deterministically with SHA-256 verification via:
 
@@ -229,6 +229,16 @@ Third-party binaries under `assets/third_party/` are gitignored and reproduced d
 | `cotton_jersey_rough_2k.png` | `https://dl.polyhaven.org/file/ph-assets/Textures/png/2k/cotton_jersey/cotton_jersey_rough_2k.png` | 8,082,759 | `cdb70e71b0b0eab3792d98a862cf38ae5f5ac272bc102ceab0c29fd877195b91` |
 | `cotton_jersey_ao_2k.png` | `https://dl.polyhaven.org/file/ph-assets/Textures/png/2k/cotton_jersey/cotton_jersey_ao_2k.png` | 7,791,216 | `748861e3c76f6d2ef605f1a503ee95e316568ca21fd9e874d9155c9a1b95fc45` |
 
+### 3.2 Studio Softbox HDRI (`assets/third_party/polyhaven/` & `src/web/vendor/env/`)
+
+- **Upstream Source:** [Poly Haven — Studio Small 09](https://polyhaven.com/a/studio_small_09)
+- **License:** **CC0 1.0 Universal (Public Domain)**
+- **Usage:** Studio portrait softbox environment lighting (Plan 3 / v4 Dual Lighting `studio` mode).
+
+| File | Source URL | Size (bytes) | Raw SHA-256 | Vendored Path | Vendored SHA-256 |
+|---|---|---|---|---|---|
+| `studio_small_09_1k.hdr` | `https://dl.polyhaven.org/file/ph-assets/HDRIs/hdr/1k/studio_small_09_1k.hdr` | 1,615,248 | `e7cfda5f4e98e623db12b8bfd0184e048488e4855d9c83e2751fb44a32e80c45` | `src/web/vendor/env/studio_small_09_1k.hdr` | `e7cfda5f4e98e623db12b8bfd0184e048488e4855d9c83e2751fb44a32e80c45` |
+
 ---
 
 ## 4. Hair, Eyebrows, Skin Detail & Shirt Assets (`assets/third_party/makehuman_cc0/`)
@@ -251,4 +261,6 @@ Third-party binaries under `assets/third_party/` are gitignored and reproduced d
 |---|---|---|---|
 | **Three.js r169** | `src/web/vendor/three/` | **MIT License** | `three.module.js`, `OrbitControls.js`, `GLTFLoader.js`, `BufferGeometryUtils.js` |
 | **Three.js r169 `RoomEnvironment.js`** | `src/web/vendor/three/environments/RoomEnvironment.js` | **MIT License** | Source: `https://raw.githubusercontent.com/mrdoob/three.js/r169/examples/jsm/environments/RoomEnvironment.js` (3,606 bytes, SHA-256 `85869bdd22f7cf0b22e68dcefe6cb710480af0f5c901a76f7a7764fd07fc8014`) |
+| **Three.js r169 `RGBELoader.js`** | `src/web/vendor/three/loaders/RGBELoader.js` | **MIT License** | Source: `https://raw.githubusercontent.com/mrdoob/three.js/r169/examples/jsm/loaders/RGBELoader.js` (11,827 bytes, SHA-256 `6dbd6b14f7d86b57474c9261381e53bcba1ffeb76d9f248d5a097135fb4005c9`) |
+| **Poly Haven Studio Softbox HDRI** | `src/web/vendor/env/studio_small_09_1k.hdr` | **CC0-1.0** | Source: `https://dl.polyhaven.org/file/ph-assets/HDRIs/hdr/1k/studio_small_09_1k.hdr` (1,615,248 bytes, SHA-256 `e7cfda5f4e98e623db12b8bfd0184e048488e4855d9c83e2751fb44a32e80c45`) |
 | **Geist Pixel Square** | `src/web/vendor/fonts/GeistPixel-Square.woff2` | **SIL Open Font License 1.1** | Vercel Geist Pixel UI display font |

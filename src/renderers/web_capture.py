@@ -31,6 +31,8 @@ MIME_TYPES: Dict[str, str] = {
     ".css": "text/css; charset=utf-8",
     ".json": "application/json; charset=utf-8",
     ".glb": "model/gltf-binary",
+    ".hdr": "application/octet-stream",
+    ".bin": "application/octet-stream",
     ".png": "image/png",
     ".woff2": "font/woff2",
 }
@@ -340,13 +342,14 @@ def capture_glb_png(
     output_path: Path,
     size: int = 1024,
     view: str = "front",
-    bg_hex: int = 0xF4F6FA,
+    bg_hex: Optional[int] = None,
     timeout_s: float = 30.0,
     exposure: Optional[float] = None,
     environment_intensity: Optional[float] = None,
     exam_action: Optional[str] = None,
     severity: Optional[float] = None,
     morph_weights: Optional[Dict[str, float]] = None,
+    lighting_mode: str = "clinical",
 ) -> Dict[str, Any]:
     """Capture a single offscreen PNG from a GLB using headless Chromium + Three.js r169."""
     glb_path = Path(glb_path)
@@ -357,7 +360,13 @@ def capture_glb_png(
     token = _ASSET_REGISTRY.register_glb(glb_path)
     t0 = time.perf_counter()
     try:
-        opts: Dict[str, Any] = {"size": int(size), "view": str(view), "bgHex": int(bg_hex)}
+        opts: Dict[str, Any] = {
+            "size": int(size),
+            "view": str(view),
+            "lightingMode": str(lighting_mode),
+        }
+        if bg_hex is not None:
+            opts["bgHex"] = int(bg_hex)
         if exposure is not None:
             opts["exposure"] = float(exposure)
         if environment_intensity is not None:
@@ -388,6 +397,9 @@ def capture_glb_png(
             "morph_targets": result.get("morphTargets") or [],
             "rig": result.get("rig"),
             "gl_renderer": result.get("glRenderer"),
+            "lighting_mode": result.get("lightingMode", lighting_mode),
+            "env_source": result.get("envSource"),
+            "shader_errors": result.get("shaderErrors") or [],
         }
     finally:
         _ASSET_REGISTRY.unregister_glb(token)
@@ -397,8 +409,9 @@ def capture_glb_multiview(
     glb_path: Path,
     views: Sequence[str] = ("front", "left_3q", "right_3q"),
     size: int = 768,
-    bg_hex: int = 0xF4F6FA,
+    bg_hex: Optional[int] = None,
     timeout_s: float = 30.0,
+    lighting_mode: str = "clinical",
 ) -> Dict[str, Image.Image]:
     """Capture multiple camera views from one GLB load in headless Chromium."""
     glb_path = Path(glb_path)
@@ -408,7 +421,9 @@ def capture_glb_multiview(
     port = _ASSET_REGISTRY.ensure_started()
     token = _ASSET_REGISTRY.register_glb(glb_path)
     try:
-        opts = {"size": int(size), "bgHex": int(bg_hex)}
+        opts: Dict[str, Any] = {"size": int(size), "lightingMode": str(lighting_mode)}
+        if bg_hex is not None:
+            opts["bgHex"] = int(bg_hex)
         result = _CAPTURE_WORKER.call(
             "render_views",
             {
@@ -433,8 +448,9 @@ def benchmark_glb_fps(
     size: int = 1024,
     frames: int = 90,
     view: str = "front",
-    bg_hex: int = 0xF4F6FA,
+    bg_hex: Optional[int] = None,
     timeout_s: float = 45.0,
+    lighting_mode: str = "clinical",
 ) -> Dict[str, Any]:
     """Measure live WebGL2 frame rate & shader compile health on a GLB in headless Chromium."""
     glb_path = Path(glb_path)
@@ -444,7 +460,14 @@ def benchmark_glb_fps(
     port = _ASSET_REGISTRY.ensure_started()
     token = _ASSET_REGISTRY.register_glb(glb_path)
     try:
-        opts = {"size": int(size), "frames": int(frames), "view": str(view), "bgHex": int(bg_hex)}
+        opts: Dict[str, Any] = {
+            "size": int(size),
+            "frames": int(frames),
+            "view": str(view),
+            "lightingMode": str(lighting_mode),
+        }
+        if bg_hex is not None:
+            opts["bgHex"] = int(bg_hex)
         return _CAPTURE_WORKER.call(
             "benchmark_fps",
             {"glb_url": f"http://127.0.0.1:{port}/glb/{token}", "opts": opts},

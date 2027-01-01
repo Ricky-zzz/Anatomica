@@ -43,8 +43,8 @@ from src.schema.trait_schema import AgeGroup, MonkSkinTone, Sex, TraitSchema
 GRIDS_DIR = BASE_DIR / "results" / "grids"
 
 # Exact camera matching ANATOMICA_VIEWER_CONFIG when hasShirt == false
-CAM_FOV_DEG = 180.0 / 4.2
-CAM_POS = np.array([0.0, -0.04, 3.15], dtype=np.float64)
+CAM_FOV_DEG = 28.0
+CAM_POS = np.array([0.0, -0.04, 4.92], dtype=np.float64)
 CAM_TARGET = np.array([0.0, -0.04, 0.0], dtype=np.float64)
 
 

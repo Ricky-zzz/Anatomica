@@ -43,13 +43,13 @@ def _measure_rendered_cheek_de00(im: Image.Image, model, verts_cm: np.ndarray, t
         & (xyz_cm[:, 1] < 1.2)
         & (xyz_cm[:, 2] > 7.8)
     )
-    cam_pos = np.array([0.0, -0.04, 3.15], dtype=np.float64)
+    cam_pos = np.array([0.0, -0.04, 4.92], dtype=np.float64)
     arr = np.asarray(im.convert("RGB"), dtype=np.float32) / 255.0
     size = arr.shape[0]
     pts_v = model.to_viewer_space(xyz_cm[chk_mask]).astype(np.float64)
     rel = pts_v - cam_pos[None, :]
     depth = np.maximum(-rel[:, 2], 1e-6)
-    focal = (size * 0.5) / math.tan(math.radians(180.0 / 4.2) * 0.5)
+    focal = (size * 0.5) / math.tan(math.radians(28.0) * 0.5)
     px = np.clip(np.round(rel[:, 0] / depth * focal + size * 0.5).astype(np.int32), 0, size - 1)
     py = np.clip(np.round(-rel[:, 1] / depth * focal + size * 0.5).astype(np.int32), 0, size - 1)
     patches = [arr[max(0, y - 1) : min(size, y + 2), max(0, x - 1) : min(size, x + 2)].reshape(-1, 3) for x, y in zip(px, py)]

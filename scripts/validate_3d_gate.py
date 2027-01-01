@@ -420,8 +420,8 @@ def _project_ict_cheek_pixels(
     has_shirt: bool = True,
 ) -> Tuple[np.ndarray, np.ndarray]:
     """Project ICT mid-cheek vertices through the exact frontal Three.js viewer camera."""
-    cam_pos = np.array([0.0, -0.14 if has_shirt else -0.04, 3.58 if has_shirt else 3.15], dtype=np.float64)
-    fov_deg = 180.0 / 4.2
+    cam_pos = np.array([0.0, -0.14 if has_shirt else -0.04, 5.60 if has_shirt else 4.92], dtype=np.float64)
+    fov_deg = 28.0
     face_v = ict.submeshes["M_Face"].orig_v
     xyz_cm = verts_cm[face_v]
     chk_mask = (

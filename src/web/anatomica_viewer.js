@@ -2,11 +2,33 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { RGBELoader } from 'three/addons/loaders/RGBELoader.js';
+
+// Upgrade Three.js r169 AgX Base to Blender-style AgX Punchy (NeutralToneMapping remains untouched)
+if (
+  THREE.ShaderChunk?.tonemapping_pars_fragment &&
+  !THREE.ShaderChunk.tonemapping_pars_fragment.includes('/* anatomica_agx_punchy */')
+) {
+  const agxAnchorRe = /color = agxDefaultContrastApprox\(\s*color\s*\);\s*color = AgXOutsetMatrix \* color;/;
+  if (agxAnchorRe.test(THREE.ShaderChunk.tonemapping_pars_fragment)) {
+    THREE.ShaderChunk.tonemapping_pars_fragment = THREE.ShaderChunk.tonemapping_pars_fragment.replace(
+      agxAnchorRe,
+      'color = agxDefaultContrastApprox( color );\n' +
+        '\t/* anatomica_agx_punchy */\n' +
+        '\tcolor = pow( max( vec3( 0.0 ), color ), vec3( 1.22 ) );\n' +
+        '\tfloat agxLuma = dot( color, vec3( 0.2126, 0.7152, 0.0722 ) );\n' +
+        '\tcolor = clamp( vec3( agxLuma ) + 1.30 * ( color - vec3( agxLuma ) ), 0.0, 1.0 );\n' +
+        '\tcolor = AgXOutsetMatrix * color;'
+    );
+  } else {
+    console.warn('Anatomica: AgX Punchy patch anchor not found in THREE.ShaderChunk.tonemapping_pars_fragment');
+  }
+}
 
 export const ANATOMICA_VIEWER_CONFIG = Object.freeze({
-  fovDeg: 180 / 4.2,
-  near: 0.1,
-  far: 50,
+  fovDeg: 28.0,
+  near: 0.25,
+  far: 60.0,
   defaultBgHex: 0xf4f6fa,
   exposure: 1.04,
   environmentIntensity: 0.36,
@@ -14,7 +36,7 @@ export const ANATOMICA_VIEWER_CONFIG = Object.freeze({
     color: 0xfff8ef,
     intensity: 1.65,
     position: [1.4, 1.15, 3.1],
-    shadowMapSize: 1024,
+    shadowMapSize: 2048,
   }),
   fillLight: Object.freeze({
     color: 0xf4f7ff,
@@ -25,6 +47,34 @@ export const ANATOMICA_VIEWER_CONFIG = Object.freeze({
     color: 0xffffff,
     intensity: 0.40,
     position: [0.2, 2.2, -1.4],
+  }),
+});
+
+export const ANATOMICA_LIGHTING_PRESETS = Object.freeze({
+  clinical: Object.freeze({
+    toneMapping: THREE.NeutralToneMapping,
+    exposure: 1.04,
+    envSource: 'room',
+    environmentIntensity: 0.36,
+    bgType: 'solid',
+    bgHex: 0xf4f6fa,
+    keyLight: Object.freeze({ color: 0xfff8ef, intensity: 1.65, position: [1.4, 1.15, 3.1] }),
+    fillLight: Object.freeze({ color: 0xf4f7ff, intensity: 0.78, position: [-1.6, 0.35, 2.8] }),
+    rimLight: Object.freeze({ color: 0xffffff, intensity: 0.40, position: [0.2, 2.2, -1.4] }),
+    hemiLight: Object.freeze({ skyColor: 0xe8eef7, groundColor: 0x3a322d, intensity: 0.0 }),
+  }),
+  studio: Object.freeze({
+    toneMapping: THREE.AgXToneMapping,
+    exposure: 1.18,
+    envSource: 'hdri',
+    hdriUrl: '/vendor/env/studio_small_09_1k.hdr',
+    environmentIntensity: 0.22,
+    bgType: 'vignette',
+    vignetteStops: Object.freeze(['#3d414a', '#262930', '#16181d']),
+    keyLight: Object.freeze({ color: 0xfff5e8, intensity: 2.45, position: [1.75, 1.55, 2.15] }),
+    fillLight: Object.freeze({ color: 0xd0e2ff, intensity: 0.30, position: [-2.05, 0.15, 1.75] }),
+    rimLight: Object.freeze({ color: 0xeaf2ff, intensity: 0.90, position: [-1.15, 1.85, -2.10] }),
+    hemiLight: Object.freeze({ skyColor: 0xe8eef7, groundColor: 0x3a322d, intensity: 0.04 }),
   }),
 });
 
@@ -856,7 +906,7 @@ export function disposeObject3DResources(root) {
 
 export function getCameraPreset(view, hasShirt) {
   const yCenter = hasShirt ? -0.14 : -0.04;
-  const zDist = hasShirt ? 3.58 : 3.15;
+  const zDist = hasShirt ? 5.60 : 4.92;
 
   switch (view) {
     case 'left':
@@ -879,12 +929,12 @@ export function getCameraPreset(view, hasShirt) {
       };
     case 'eyes':
       return {
-        position: [0, 0.22, 1.48],
+        position: [0, 0.21, 2.32],
         target: [0, 0.20, 0.35],
       };
     case 'mouth':
       return {
-        position: [0, -0.22, 1.48],
+        position: [0, -0.22, 2.32],
         target: [0, -0.22, 0.35],
       };
     case 'front':
@@ -894,6 +944,26 @@ export function getCameraPreset(view, hasShirt) {
         target: [0, yCenter, 0],
       };
   }
+}
+
+function createStudioVignetteTexture(stops = ANATOMICA_LIGHTING_PRESETS.studio.vignetteStops) {
+  const canvas = document.createElement('canvas');
+  canvas.width = 512;
+  canvas.height = 512;
+  const ctx = canvas.getContext('2d');
+  const grad = ctx.createRadialGradient(256, 224, 16, 256, 224, 362);
+  grad.addColorStop(0.0, stops[0] || '#353b47');
+  grad.addColorStop(0.48, stops[1] || '#22262f');
+  grad.addColorStop(1.0, stops[2] || '#13161c');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, 512, 512);
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.minFilter = THREE.LinearFilter;
+  tex.magFilter = THREE.LinearFilter;
+  tex.generateMipmaps = false;
+  tex.needsUpdate = true;
+  return tex;
 }
 
 function getThemeBgHex() {
@@ -909,8 +979,6 @@ export function createAnatomicaViewer(container, options = {}) {
   const initialH = options.height || (fillContainer ? (container.clientHeight || 620) : 290);
 
   const scene = new THREE.Scene();
-  const initialBg = options.bgHex ?? (interactive ? getThemeBgHex() : ANATOMICA_VIEWER_CONFIG.defaultBgHex);
-  scene.background = new THREE.Color(initialBg);
 
   const camera = new THREE.PerspectiveCamera(
     ANATOMICA_VIEWER_CONFIG.fovDeg,
@@ -936,26 +1004,37 @@ export function createAnatomicaViewer(container, options = {}) {
   const pmremGenerator = new THREE.PMREMGenerator(renderer);
   pmremGenerator.compileEquirectangularShader();
   const roomEnv = new RoomEnvironment();
-  const envRenderTarget = pmremGenerator.fromScene(roomEnv, 0.04);
+  const roomEnvTarget = pmremGenerator.fromScene(roomEnv, 0.04);
   roomEnv.dispose();
-  scene.environment = envRenderTarget.texture;
+
+  let hdriEnvTarget = null;
+  let hdriLoadPromise = null;
+  let studioVignetteTex = null;
+  let currentLightingMode = 'clinical';
+  let activeEnvSource = 'room';
+
+  scene.environment = roomEnvTarget.texture;
   scene.environmentIntensity = options.environmentIntensity ?? ANATOMICA_VIEWER_CONFIG.environmentIntensity;
 
   const cfg = ANATOMICA_VIEWER_CONFIG;
+  const maxTexSize = renderer.capabilities?.maxTextureSize || 2048;
+  const shadowMapSize = maxTexSize >= 2048 ? cfg.keyLight.shadowMapSize : 1024;
   const keyLight = new THREE.DirectionalLight(cfg.keyLight.color, cfg.keyLight.intensity);
   keyLight.position.set(...cfg.keyLight.position);
+  keyLight.target.position.set(0, -0.05, 0);
   keyLight.castShadow = true;
-  keyLight.shadow.mapSize.set(cfg.keyLight.shadowMapSize, cfg.keyLight.shadowMapSize);
-  keyLight.shadow.camera.near = 0.5;
-  keyLight.shadow.camera.far = 8.0;
-  keyLight.shadow.camera.left = -1.6;
-  keyLight.shadow.camera.right = 1.6;
-  keyLight.shadow.camera.top = 1.6;
-  keyLight.shadow.camera.bottom = -1.6;
-  keyLight.shadow.bias = -0.0005;
-  keyLight.shadow.normalBias = 0.025;
-  keyLight.shadow.radius = 3.0;
+  keyLight.shadow.mapSize.set(shadowMapSize, shadowMapSize);
+  keyLight.shadow.camera.near = 0.8;
+  keyLight.shadow.camera.far = 6.5;
+  keyLight.shadow.camera.left = -1.05;
+  keyLight.shadow.camera.right = 1.05;
+  keyLight.shadow.camera.top = 1.05;
+  keyLight.shadow.camera.bottom = -1.05;
+  keyLight.shadow.bias = -0.0003;
+  keyLight.shadow.normalBias = 0.014;
+  keyLight.shadow.radius = 2.5;
   scene.add(keyLight);
+  scene.add(keyLight.target);
 
   const fillLight = new THREE.DirectionalLight(cfg.fillLight.color, cfg.fillLight.intensity);
   fillLight.position.set(...cfg.fillLight.position);
@@ -964,6 +1043,9 @@ export function createAnatomicaViewer(container, options = {}) {
   const rimLight = new THREE.DirectionalLight(cfg.rimLight.color, cfg.rimLight.intensity);
   rimLight.position.set(...cfg.rimLight.position);
   scene.add(rimLight);
+
+  const hemiLight = new THREE.HemisphereLight(0xe8eef7, 0x3a322d, 0.0);
+  scene.add(hemiLight);
 
   const controls = interactive ? new OrbitControls(camera, renderer.domElement) : null;
   if (controls) {
@@ -984,6 +1066,131 @@ export function createAnatomicaViewer(container, options = {}) {
   let hasShirt = true;
   let alive = true;
   let resizeObs = null;
+
+  const ensureHdriEnvLoaded = (hdriUrl) => {
+    if (hdriEnvTarget) {
+      return Promise.resolve('hdri');
+    }
+    if (hdriLoadPromise) {
+      return hdriLoadPromise;
+    }
+    hdriLoadPromise = new Promise((resolve) => {
+      const rgbeLoader = new RGBELoader();
+      rgbeLoader.setDataType(THREE.HalfFloatType);
+      rgbeLoader.load(
+        hdriUrl,
+        (hdrTex) => {
+          if (!alive) {
+            hdrTex.dispose();
+            resolve('disposed');
+            return;
+          }
+          try {
+            hdrTex.mapping = THREE.EquirectangularReflectionMapping;
+            const target = pmremGenerator.fromEquirectangular(hdrTex);
+            hdrTex.dispose();
+            hdriEnvTarget = target;
+            if (currentLightingMode === 'studio') {
+              scene.environment = hdriEnvTarget.texture;
+              activeEnvSource = 'hdri';
+            }
+            resolve('hdri');
+          } catch (err) {
+            hdrTex.dispose();
+            console.warn('Anatomica HDRI PMREM failed; falling back to RoomEnvironment:', err);
+            activeEnvSource = 'room_fallback';
+            resolve('room_fallback');
+          }
+        },
+        undefined,
+        (err) => {
+          console.warn('Anatomica HDRI load failed; falling back to RoomEnvironment:', err);
+          if (currentLightingMode === 'studio') {
+            scene.environment = roomEnvTarget.texture;
+          }
+          activeEnvSource = 'room_fallback';
+          resolve('room_fallback');
+        }
+      );
+    });
+    return hdriLoadPromise;
+  };
+
+  const setLightingMode = (mode, modeOpts = {}) => {
+    const nextMode = mode === 'studio' ? 'studio' : 'clinical';
+    currentLightingMode = nextMode;
+    const preset = ANATOMICA_LIGHTING_PRESETS[nextMode];
+
+    renderer.toneMapping = preset.toneMapping;
+    renderer.toneMappingExposure = preset.exposure;
+    scene.environmentIntensity = preset.environmentIntensity;
+
+    keyLight.color.setHex(preset.keyLight.color);
+    keyLight.intensity = preset.keyLight.intensity;
+    keyLight.position.set(...preset.keyLight.position);
+    keyLight.shadow.camera.updateProjectionMatrix();
+
+    fillLight.color.setHex(preset.fillLight.color);
+    fillLight.intensity = preset.fillLight.intensity;
+    fillLight.position.set(...preset.fillLight.position);
+
+    rimLight.color.setHex(preset.rimLight.color);
+    rimLight.intensity = preset.rimLight.intensity;
+    rimLight.position.set(...preset.rimLight.position);
+
+    hemiLight.color.setHex(preset.hemiLight.skyColor);
+    hemiLight.groundColor.setHex(preset.hemiLight.groundColor);
+    hemiLight.intensity = preset.hemiLight.intensity;
+
+    if (preset.bgType === 'vignette') {
+      if (!studioVignetteTex) {
+        studioVignetteTex = createStudioVignetteTexture(preset.vignetteStops);
+      }
+      scene.background = studioVignetteTex;
+    } else {
+      const solidHex = modeOpts.bgHex ?? (interactive ? getThemeBgHex() : preset.bgHex);
+      scene.background = new THREE.Color(solidHex);
+    }
+
+    if (preset.envSource === 'hdri') {
+      if (hdriEnvTarget) {
+        scene.environment = hdriEnvTarget.texture;
+        activeEnvSource = 'hdri';
+      } else {
+        scene.environment = roomEnvTarget.texture;
+        activeEnvSource = 'room_loading';
+        ensureHdriEnvLoaded(preset.hdriUrl);
+      }
+    } else {
+      scene.environment = roomEnvTarget.texture;
+      activeEnvSource = 'room';
+    }
+  };
+
+  const whenEnvironmentReady = () => {
+    if (currentLightingMode !== 'studio' || hdriEnvTarget !== null) {
+      return Promise.resolve(activeEnvSource);
+    }
+    if (activeEnvSource === 'room_fallback') {
+      return Promise.resolve('room_fallback');
+    }
+    return hdriLoadPromise || ensureHdriEnvLoaded(ANATOMICA_LIGHTING_PRESETS.studio.hdriUrl);
+  };
+
+  const initialLightingMode = options.lightingMode ?? (interactive ? 'studio' : 'clinical');
+  setLightingMode(initialLightingMode, { bgHex: options.bgHex });
+  if (options.bgHex !== undefined && options.bgHex !== null) {
+    scene.background = new THREE.Color(options.bgHex);
+  }
+  if (options.toneMapping !== undefined) {
+    renderer.toneMapping = options.toneMapping;
+  }
+  if (options.exposure !== undefined) {
+    renderer.toneMappingExposure = options.exposure;
+  }
+  if (options.environmentIntensity !== undefined) {
+    scene.environmentIntensity = options.environmentIntensity;
+  }
 
   // Optional visual penlight indicator inside viewer container
   let penlightDot = null;
@@ -1206,17 +1413,30 @@ export function createAnatomicaViewer(container, options = {}) {
     setMorphDirect(weightsNow);
   };
 
+  const disposeEnvResources = () => {
+    roomEnvTarget.dispose();
+    if (hdriEnvTarget) {
+      hdriEnvTarget.dispose();
+      hdriEnvTarget = null;
+    }
+    if (studioVignetteTex) {
+      studioVignetteTex.dispose();
+      studioVignetteTex = null;
+    }
+    pmremGenerator.dispose();
+  };
+
   if (interactive) {
     let lastMs = performance.now();
     const animate = (nowMs) => {
       if (!alive || !document.body.contains(renderer.domElement)) {
+        alive = false;
         renderer.domElement.removeEventListener('pointermove', onPointerMove);
         renderer.domElement.removeEventListener('pointerleave', onPointerLeave);
         if (resizeObs) resizeObs.disconnect();
         if (controls) controls.dispose();
         disposeCurrentModel();
-        envRenderTarget.dispose();
-        pmremGenerator.dispose();
+        disposeEnvResources();
         renderer.dispose();
         return;
       }
@@ -1257,8 +1477,7 @@ export function createAnatomicaViewer(container, options = {}) {
     if (resizeObs) resizeObs.disconnect();
     if (controls) controls.dispose();
     disposeCurrentModel();
-    envRenderTarget.dispose();
-    pmremGenerator.dispose();
+    disposeEnvResources();
     renderer.dispose();
   };
 
@@ -1268,6 +1487,10 @@ export function createAnatomicaViewer(container, options = {}) {
     renderer,
     controls,
     setView,
+    setLightingMode,
+    getLightingMode: () => currentLightingMode,
+    getEnvironmentSource: () => activeEnvSource,
+    whenEnvironmentReady,
     setExamAction(action) {
       examAction = action || 'neutral';
     },
@@ -1303,14 +1526,25 @@ export function createAnatomicaViewer(container, options = {}) {
 }
 
 export function registerGlobalViewerHooks() {
-  window._threeReady = { THREE, OrbitControls, GLTFLoader, RoomEnvironment };
+  window._threeReady = { THREE, OrbitControls, GLTFLoader, RoomEnvironment, RGBELoader };
   window._activeScenes = window._activeScenes || [];
 
   window.updateThreeTheme = function () {
     const hex = getThemeBgHex();
     window._activeScenes = window._activeScenes.filter((entry) => {
       if (!document.body.contains(entry.domElement)) return false;
-      entry.scene.background = new THREE.Color(hex);
+      if (entry.viewer?.getLightingMode?.() === 'clinical') {
+        entry.scene.background = new THREE.Color(hex);
+      }
+      return true;
+    });
+  };
+
+  window.setAll3DLightingMode = function (mode) {
+    const next = mode === 'studio' ? 'studio' : 'clinical';
+    window._activeScenes = window._activeScenes.filter((entry) => {
+      if (!document.body.contains(entry.domElement)) return false;
+      entry.viewer?.setLightingMode?.(next);
       return true;
     });
   };
@@ -1336,9 +1570,11 @@ export function registerGlobalViewerHooks() {
     const viewer = createAnatomicaViewer(container, {
       interactive: true,
       fillContainer: Boolean(options.fillContainer),
+      lightingMode: options.lightingMode || 'studio',
     });
     window._activeScenes.push({
       scene: viewer.scene,
+      viewer,
       domElement: viewer.renderer.domElement,
     });
 
@@ -1348,6 +1584,8 @@ export function registerGlobalViewerHooks() {
     container._setPenlight = (enabled) => viewer.setPenlight(enabled);
     container._setSeverity = (val01) => viewer.setSeverity(val01);
     container._getRigInfo = () => viewer.getRigInfo();
+    container._setLightingMode = (mode) => viewer.setLightingMode(mode);
+    container._getLightingMode = () => viewer.getLightingMode();
 
     viewer
       .loadGlb(glbUrl)

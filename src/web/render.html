@@ -40,7 +40,7 @@
       pixelRatio: 1,
       width: 1024,
       height: 1024,
-      bgHex: ANATOMICA_VIEWER_CONFIG.defaultBgHex,
+      lightingMode: 'clinical',
     });
 
     function getGlInfo() {
@@ -64,21 +64,51 @@
       await nextFrame();
     }
 
-    window.renderGlb = async function (glbUrl, opts = {}) {
-      const size = Number(opts.size || 1024);
-      const view = opts.view || 'front';
-      const bgHex = opts.bgHex !== undefined ? Number(opts.bgHex) : ANATOMICA_VIEWER_CONFIG.defaultBgHex;
-
+    async function configureStage(opts = {}, defaultSize = 1024) {
+      const size = Number(opts.size || defaultSize);
+      const lightingMode = opts.lightingMode || 'clinical';
       stage.style.width = `${size}px`;
       stage.style.height = `${size}px`;
       viewer.resize(size, size);
-      viewer.setBackgroundHex(bgHex);
+      viewer.setLightingMode(lightingMode);
+      await viewer.whenEnvironmentReady();
+      if (opts.bgHex !== undefined && opts.bgHex !== null) {
+        viewer.setBackgroundHex(Number(opts.bgHex));
+      }
       if (opts.exposure !== undefined) {
         viewer.setExposure(Number(opts.exposure));
       }
       if (opts.environmentIntensity !== undefined) {
         viewer.setEnvironmentIntensity(Number(opts.environmentIntensity));
       }
+      return size;
+    }
+
+    function beginShaderErrorCapture() {
+      const shaderErrors = [];
+      const origErr = console.error;
+      const origWarn = console.warn;
+      const captureMsg = (args) => {
+        const msg = args.map((a) => String(a)).join(' ');
+        if (/shader|webgl|glsl|program info log|compile|link/i.test(msg)) {
+          shaderErrors.push(msg.slice(0, 400));
+        }
+      };
+      console.error = (...args) => { captureMsg(args); origErr.apply(console, args); };
+      console.warn = (...args) => { captureMsg(args); origWarn.apply(console, args); };
+      return {
+        shaderErrors,
+        stop() {
+          console.error = origErr;
+          console.warn = origWarn;
+        },
+      };
+    }
+
+    window.renderGlb = async function (glbUrl, opts = {}) {
+      const view = opts.view || 'front';
+      const size = await configureStage(opts, 1024);
+      const errCap = beginShaderErrorCapture();
 
       try {
         const summary = await viewer.loadGlb(glbUrl);
@@ -99,26 +129,19 @@
           morphTargets: summary.morphTargets,
           rig: summary.rig,
           glRenderer: getGlInfo(),
+          lightingMode: viewer.getLightingMode(),
+          envSource: viewer.getEnvironmentSource(),
+          shaderErrors: errCap.shaderErrors,
         };
       } finally {
+        errCap.stop();
         viewer.disposeCurrentModel();
       }
     };
 
     window.renderViews = async function (glbUrl, views = ['front', 'left_3q', 'right_3q'], opts = {}) {
-      const size = Number(opts.size || 768);
-      const bgHex = opts.bgHex !== undefined ? Number(opts.bgHex) : ANATOMICA_VIEWER_CONFIG.defaultBgHex;
-
-      stage.style.width = `${size}px`;
-      stage.style.height = `${size}px`;
-      viewer.resize(size, size);
-      viewer.setBackgroundHex(bgHex);
-      if (opts.exposure !== undefined) {
-        viewer.setExposure(Number(opts.exposure));
-      }
-      if (opts.environmentIntensity !== undefined) {
-        viewer.setEnvironmentIntensity(Number(opts.environmentIntensity));
-      }
+      const size = await configureStage(opts, 768);
+      const errCap = beginShaderErrorCapture();
 
       try {
         const summary = await viewer.loadGlb(glbUrl);
@@ -142,38 +165,27 @@
           morphTargets: summary.morphTargets,
           rig: summary.rig,
           glRenderer: getGlInfo(),
+          lightingMode: viewer.getLightingMode(),
+          envSource: viewer.getEnvironmentSource(),
+          shaderErrors: errCap.shaderErrors,
         };
       } finally {
+        errCap.stop();
         viewer.disposeCurrentModel();
       }
     };
 
     window.benchmarkGlbFps = async function (glbUrl, opts = {}) {
-      const size = Number(opts.size || 1024);
       const frames = Math.max(10, Number(opts.frames || 90));
       const view = opts.view || 'front';
-      const bgHex = opts.bgHex !== undefined ? Number(opts.bgHex) : ANATOMICA_VIEWER_CONFIG.defaultBgHex;
-
-      stage.style.width = `${size}px`;
-      stage.style.height = `${size}px`;
-      viewer.resize(size, size);
-      viewer.setBackgroundHex(bgHex);
-
-      const shaderErrors = [];
-      const origErr = console.error;
-      const origWarn = console.warn;
-      const captureMsg = (args) => {
-        const msg = args.map((a) => String(a)).join(' ');
-        if (/shader|webgl|glsl|program info log|compile|link/i.test(msg)) {
-          shaderErrors.push(msg.slice(0, 400));
-        }
-      };
-      console.error = (...args) => { captureMsg(args); origErr.apply(console, args); };
-      console.warn = (...args) => { captureMsg(args); origWarn.apply(console, args); };
+      await configureStage(opts, 1024);
+      const errCap = beginShaderErrorCapture();
 
       try {
         await viewer.loadGlb(glbUrl);
         viewer.setView(view);
+        const orbitY = viewer.camera.position.y;
+        const orbitDist = Math.hypot(viewer.camera.position.x, viewer.camera.position.z) || 4.92;
         // Warmup render + shader compile
         await waitAndRender();
         const gl = viewer.renderer.getContext();
@@ -182,8 +194,8 @@
         const t0 = performance.now();
         for (let i = 0; i < frames; i++) {
           const angle = Math.sin((i / frames) * Math.PI * 2.0) * 0.25;
-          viewer.camera.position.set(Math.sin(angle) * 3.15, -0.04, Math.cos(angle) * 3.15);
-          viewer.camera.lookAt(0, -0.04, 0);
+          viewer.camera.position.set(Math.sin(angle) * orbitDist, orbitY, Math.cos(angle) * orbitDist);
+          viewer.camera.lookAt(0, orbitY, 0);
           viewer.renderNow();
           await nextFrame();
         }
@@ -195,11 +207,13 @@
           fps: Number(((frames * 1000.0) / elapsedMs).toFixed(2)),
           avgFrameMs: Number((elapsedMs / frames).toFixed(2)),
           glRenderer: getGlInfo(),
-          shaderErrors,
+          lightingMode: viewer.getLightingMode(),
+          envSource: viewer.getEnvironmentSource(),
+          shaderErrors: errCap.shaderErrors,
+          webglErrors: errCap.shaderErrors,
         };
       } finally {
-        console.error = origErr;
-        console.warn = origWarn;
+        errCap.stop();
         viewer.disposeCurrentModel();
       }
     };

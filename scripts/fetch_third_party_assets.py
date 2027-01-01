@@ -37,8 +37,16 @@ BASE_DIR = Path(__file__).resolve().parents[1]
 THIRD_PARTY_DIR = BASE_DIR / "assets" / "third_party"
 MANIFEST_PATH = THIRD_PARTY_DIR / "manifest.json"
 LICENSES_MD_PATH = BASE_DIR / "assets" / "LICENSES.md"
+VENDOR_ENV_DIR = BASE_DIR / "src" / "web" / "vendor" / "env"
+VENDOR_THREE_LOADERS_DIR = BASE_DIR / "src" / "web" / "vendor" / "three" / "loaders"
+VENDOR_THREE_MODULE_PATH = BASE_DIR / "src" / "web" / "vendor" / "three" / "three.module.js"
 USER_AGENT = "Anatomica/1.0 (+https://github.com/chansey/anatomica)"
 ICT_RAW_BASE = "https://raw.githubusercontent.com/USC-ICT/ICT-FaceKit/master"
+
+POLYHAVEN_STUDIO_HDRI_NAME = "studio_small_09_1k.hdr"
+POLYHAVEN_STUDIO_HDRI_URL = "https://dl.polyhaven.org/file/ph-assets/HDRIs/hdr/1k/studio_small_09_1k.hdr"
+POLYHAVEN_STUDIO_HDRI_API_URL = "https://api.polyhaven.com/files/studio_small_09"
+THREE_R169_RGBELOADER_URL = "https://raw.githubusercontent.com/mrdoob/three.js/r169/examples/jsm/loaders/RGBELoader.js"
 
 ICT_FACS_EXPRESSIONS: Tuple[str, ...] = (
     "browDown_L",
@@ -440,10 +448,161 @@ def _fetch_makehuman_packs(
     return records
 
 
+def _fetch_json(url: str, timeout_s: int = 30) -> Dict[str, Any]:
+    headers = {"User-Agent": USER_AGENT, "Accept": "application/json"}
+    req = urllib.request.Request(url, headers=headers)
+    with urllib.request.urlopen(req, timeout=timeout_s) as resp:
+        return json.loads(resp.read().decode("utf-8"))
+
+
+def fetch_polyhaven_studio_hdri(
+    force: bool = False,
+    existing_record: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """Download Poly Haven CC0 studio_small_09 1k HDRI and copy to src/web/vendor/env/."""
+    raw_dir = THIRD_PARTY_DIR / "polyhaven"
+    raw_path = raw_dir / POLYHAVEN_STUDIO_HDRI_NAME
+    vendor_path = VENDOR_ENV_DIR / POLYHAVEN_STUDIO_HDRI_NAME
+    raw_dir.mkdir(parents=True, exist_ok=True)
+    VENDOR_ENV_DIR.mkdir(parents=True, exist_ok=True)
+
+    resolved_url = POLYHAVEN_STUDIO_HDRI_URL
+    downloaded = False
+    if force or not raw_path.exists() or raw_path.stat().st_size == 0:
+        urls: List[str] = [POLYHAVEN_STUDIO_HDRI_URL]
+        try:
+            resolved_url = _download_with_mirrors(urls, raw_path, timeout_s=180)
+            downloaded = True
+        except Exception as primary_exc:
+            print(f"[warn] primary HDRI URL failed, querying Poly Haven API: {primary_exc}", file=sys.stderr)
+            meta = _fetch_json(POLYHAVEN_STUDIO_HDRI_API_URL)
+            api_url = (((meta.get("hdri") or {}).get("1k") or {}).get("hdr") or {}).get("url")
+            if not api_url:
+                raise RuntimeError(f"Poly Haven API did not return 1k HDR URL for studio_small_09: {meta.keys()}")
+            resolved_url = _download_with_mirrors([api_url], raw_path, timeout_s=180)
+            downloaded = True
+    elif existing_record and existing_record.get("url"):
+        resolved_url = str(existing_record["url"])
+
+    header = raw_path.read_bytes()[:64]
+    if not (header.startswith(b"#?RADIANCE") or header.startswith(b"#?RGBE")):
+        raise RuntimeError(f"Invalid Radiance HDR header in {raw_path}: {header[:24]!r}")
+
+    size_bytes = raw_path.stat().st_size
+    if size_bytes == 0 or size_bytes >= 2_621_440:
+        raise RuntimeError(f"Unexpected HDRI size for {raw_path}: {size_bytes} bytes (expected 0 < size < 2.5 MB)")
+
+    sha256_hex = _sha256_file(raw_path)
+
+    if force or not vendor_path.exists() or _sha256_file(vendor_path) != sha256_hex:
+        shutil.copy2(raw_path, vendor_path)
+
+    vendor_size = vendor_path.stat().st_size
+    vendor_sha = _sha256_file(vendor_path)
+    print(
+        f"[polyhaven_hdri] ready: {POLYHAVEN_STUDIO_HDRI_NAME} "
+        f"({size_bytes / 1024:.1f} KB, downloaded={downloaded})"
+    )
+    return {
+        "name": POLYHAVEN_STUDIO_HDRI_NAME,
+        "path": str(raw_path.relative_to(BASE_DIR).as_posix()),
+        "vendor_path": str(vendor_path.relative_to(BASE_DIR).as_posix()),
+        "url": resolved_url,
+        "license": "CC0-1.0",
+        "size_bytes": size_bytes,
+        "sha256": sha256_hex,
+        "vendor_size_bytes": vendor_size,
+        "vendor_sha256": vendor_sha,
+    }
+
+
+def _rewrite_rgbeloader_imports(source_text: str) -> str:
+    """Ensure RGBELoader.js imports from 'three' bare specifier, matching GLTFLoader.js."""
+    import re
+
+    rewritten = re.sub(
+        r"from\s+['\"]\.\./\.\./build/three\.module(?:\.min)?\.js['\"]",
+        "from 'three'",
+        source_text,
+    )
+    rewritten = re.sub(
+        r"from\s+['\"]\.\./utils/DataUtils\.js['\"]",
+        "from '../utils/DataUtils.js'",
+        rewritten,
+    )
+    return rewritten
+
+
+def _verify_three_exports(loader_text: str) -> None:
+    """Verify all named symbols imported from 'three' exist in vendored three.module.js exports."""
+    import re
+
+    if not VENDOR_THREE_MODULE_PATH.exists():
+        raise RuntimeError(f"Missing vendored Three.js module: {VENDOR_THREE_MODULE_PATH}")
+    three_text = VENDOR_THREE_MODULE_PATH.read_text(encoding="utf-8")
+    m_exp = re.findall(r"export\s*\{([^}]+)\}", three_text)
+    exported = set()
+    for block in m_exp:
+        for item in block.split(","):
+            tok = item.strip()
+            if not tok:
+                continue
+            exported.add(tok.split(" as ")[-1].strip())
+
+    m_imp = re.search(r"import\s*\{([^}]+)\}\s*from\s*'three'", loader_text)
+    if not m_imp:
+        raise RuntimeError("RGBELoader.js does not contain expected `import { ... } from 'three'`")
+    imported = [tok.strip().split(" as ")[0].strip() for tok in m_imp.group(1).split(",") if tok.strip()]
+    missing = [sym for sym in imported if sym not in exported]
+    if missing:
+        raise RuntimeError(f"RGBELoader.js imports symbols missing from vendored three.module.js: {missing}")
+
+
+def fetch_three_r169_rgbeloader(
+    force: bool = False,
+    existing_record: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """Download Three.js r169 RGBELoader.js (MIT) into src/web/vendor/three/loaders/."""
+    dest = VENDOR_THREE_LOADERS_DIR / "RGBELoader.js"
+    VENDOR_THREE_LOADERS_DIR.mkdir(parents=True, exist_ok=True)
+    downloaded = False
+    if force or not dest.exists() or dest.stat().st_size == 0:
+        with tempfile.TemporaryDirectory(prefix="anatomica_rgbe_") as tmp_dir:
+            tmp_file = Path(tmp_dir) / "RGBELoader.js"
+            _download_with_mirrors([THREE_R169_RGBELOADER_URL], tmp_file, timeout_s=60)
+            raw_text = tmp_file.read_text(encoding="utf-8")
+            patched_text = _rewrite_rgbeloader_imports(raw_text)
+            _verify_three_exports(patched_text)
+            if "export { RGBELoader }" not in patched_text and "export class RGBELoader" not in patched_text:
+                raise RuntimeError("Downloaded RGBELoader.js does not export RGBELoader")
+            dest.write_text(patched_text, encoding="utf-8")
+            downloaded = True
+    else:
+        existing_text = dest.read_text(encoding="utf-8")
+        _verify_three_exports(existing_text)
+
+    size_bytes = dest.stat().st_size
+    sha256_hex = _sha256_file(dest)
+    print(
+        f"[three_rgbeloader] ready: RGBELoader.js "
+        f"({size_bytes / 1024:.1f} KB, downloaded={downloaded})"
+    )
+    return {
+        "name": "RGBELoader.js",
+        "path": str(dest.relative_to(BASE_DIR).as_posix()),
+        "url": THREE_R169_RGBELOADER_URL,
+        "license": "MIT",
+        "size_bytes": size_bytes,
+        "sha256": sha256_hex,
+    }
+
+
 def write_licenses_md(manifest: Dict[str, Any], out_path: Path = LICENSES_MD_PATH) -> None:
     """Write deterministic assets/LICENSES.md logging all verified third-party SHA-256 checksums."""
     ict = manifest["ict_facekit"]
     ph = manifest["polyhaven_cotton_jersey"]
+    ph_hdri = manifest.get("polyhaven_studio_hdri")
+    rgbe = manifest.get("three_r169_rgbeloader")
     core = [r for r in ict if r.get("category") in ("meta", "neutral", "material", "config")]
     exprs = [r for r in ict if r.get("category") in ("expression_facs", "expression_extra")]
     idents = [r for r in ict if r.get("category") == "identity"]
@@ -451,7 +610,7 @@ def write_licenses_md(manifest: Dict[str, Any], out_path: Path = LICENSES_MD_PAT
     lines: List[str] = [
         "# Anatomica Third-Party Asset Licenses & Provenance",
         "",
-        "All 3D and texture assets used in Anatomica (Plan 1 / v2 and Plan 2 / v3) follow **Option B**: **100% open-licensed assets only** (`MIT`, `CC0-1.0`, `CC-BY-4.0`, `OFL-1.1`). No academic-only or non-commercial datasets (such as `AlbedoMM`, `FFHQ-UV-Intrinsics`, or MPI `head_template.obj`) are included in the codebase or `assets/`.",
+        "All 3D and texture assets used in Anatomica (Plan 1 / v2, Plan 2 / v3, and Plan 3 / v4) follow **Option B**: **100% open-licensed assets only** (`MIT`, `CC0-1.0`, `CC-BY-4.0`, `OFL-1.1`). No academic-only or non-commercial datasets (such as `AlbedoMM`, `FFHQ-UV-Intrinsics`, or MPI `head_template.obj`) are included in the codebase or `assets/`.",
         "",
         "Third-party binaries under `assets/third_party/` are gitignored and reproduced deterministically with SHA-256 verification via:",
         "",
@@ -528,6 +687,20 @@ def write_licenses_md(manifest: Dict[str, Any], out_path: Path = LICENSES_MD_PAT
     for r in ph:
         lines.append(f"| `{r['name']}` | `{r['url']}` | {int(r['size_bytes']):,} | `{r['sha256']}` |")
 
+    if ph_hdri:
+        lines += [
+            "",
+            "### 3.2 Studio Softbox HDRI (`assets/third_party/polyhaven/` & `src/web/vendor/env/`)",
+            "",
+            "- **Upstream Source:** [Poly Haven — Studio Small 09](https://polyhaven.com/a/studio_small_09)",
+            "- **License:** **CC0 1.0 Universal (Public Domain)**",
+            "- **Usage:** Studio portrait softbox environment lighting (Plan 3 / v4 Dual Lighting `studio` mode).",
+            "",
+            "| File | Source URL | Size (bytes) | Raw SHA-256 | Vendored Path | Vendored SHA-256 |",
+            "|---|---|---|---|---|---|",
+            f"| `{ph_hdri['name']}` | `{ph_hdri['url']}` | {int(ph_hdri['size_bytes']):,} | `{ph_hdri['sha256']}` | `{ph_hdri['vendor_path']}` | `{ph_hdri['vendor_sha256']}` |",
+        ]
+
     lines += [
         "",
         "---",
@@ -552,6 +725,18 @@ def write_licenses_md(manifest: Dict[str, Any], out_path: Path = LICENSES_MD_PAT
         "|---|---|---|---|",
         "| **Three.js r169** | `src/web/vendor/three/` | **MIT License** | `three.module.js`, `OrbitControls.js`, `GLTFLoader.js`, `BufferGeometryUtils.js` |",
         "| **Three.js r169 `RoomEnvironment.js`** | `src/web/vendor/three/environments/RoomEnvironment.js` | **MIT License** | Source: `https://raw.githubusercontent.com/mrdoob/three.js/r169/examples/jsm/environments/RoomEnvironment.js` (3,606 bytes, SHA-256 `85869bdd22f7cf0b22e68dcefe6cb710480af0f5c901a76f7a7764fd07fc8014`) |",
+    ]
+    if rgbe:
+        lines.append(
+            f"| **Three.js r169 `RGBELoader.js`** | `{rgbe['path']}` | **MIT License** | "
+            f"Source: `{rgbe['url']}` ({int(rgbe['size_bytes']):,} bytes, SHA-256 `{rgbe['sha256']}`) |"
+        )
+    if ph_hdri:
+        lines.append(
+            f"| **Poly Haven Studio Softbox HDRI** | `{ph_hdri['vendor_path']}` | **CC0-1.0** | "
+            f"Source: `{ph_hdri['url']}` ({int(ph_hdri['vendor_size_bytes']):,} bytes, SHA-256 `{ph_hdri['vendor_sha256']}`) |"
+        )
+    lines += [
         "| **Geist Pixel Square** | `src/web/vendor/fonts/GeistPixel-Square.woff2` | **SIL Open Font License 1.1** | Vercel Geist Pixel UI display font |",
         "",
     ]
@@ -567,6 +752,11 @@ def main() -> None:
         action="store_true",
         help="Skip regenerating assets/LICENSES.md from the verified manifest.",
     )
+    parser.add_argument(
+        "--phase1-only",
+        action="store_true",
+        help="Only fetch Plan 3 Phase 1 assets (Poly Haven studio_small_09 HDRI + Three.js r169 RGBELoader.js).",
+    )
     args = parser.parse_args()
 
     THIRD_PARTY_DIR.mkdir(parents=True, exist_ok=True)
@@ -577,40 +767,56 @@ def main() -> None:
         except Exception:
             prev_manifest = {}
 
-    ict_records = _fetch_direct_group(
-        "ict_facekit",
-        ICT_FACEKIT_FILES,
-        THIRD_PARTY_DIR / "ict_facekit",
-        force=args.force,
-        max_workers=args.workers,
-        existing_records=prev_manifest.get("ict_facekit"),
-    )
-    polyhaven_records = _fetch_direct_group(
-        "polyhaven",
-        POLYHAVEN_COTTON_JERSEY_FILES,
-        THIRD_PARTY_DIR / "polyhaven" / "cotton_jersey",
-        force=args.force,
-        max_workers=min(4, args.workers),
-        existing_records=prev_manifest.get("polyhaven_cotton_jersey"),
-    )
-    makehuman_records = _fetch_makehuman_packs(
-        THIRD_PARTY_DIR / "makehuman_cc0",
-        force=args.force,
-    )
+    if args.phase1_only:
+        ict_records = prev_manifest.get("ict_facekit", [])
+        polyhaven_records = prev_manifest.get("polyhaven_cotton_jersey", [])
+        makehuman_records = prev_manifest.get("makehuman_cc0", [])
+    else:
+        ict_records = _fetch_direct_group(
+            "ict_facekit",
+            ICT_FACEKIT_FILES,
+            THIRD_PARTY_DIR / "ict_facekit",
+            force=args.force,
+            max_workers=args.workers,
+            existing_records=prev_manifest.get("ict_facekit"),
+        )
+        polyhaven_records = _fetch_direct_group(
+            "polyhaven",
+            POLYHAVEN_COTTON_JERSEY_FILES,
+            THIRD_PARTY_DIR / "polyhaven" / "cotton_jersey",
+            force=args.force,
+            max_workers=min(4, args.workers),
+            existing_records=prev_manifest.get("polyhaven_cotton_jersey"),
+        )
+        makehuman_records = _fetch_makehuman_packs(
+            THIRD_PARTY_DIR / "makehuman_cc0",
+            force=args.force,
+        )
 
-    # Verify vertex_indices.json expression names match fetched FACS .obj files
-    vi_path = THIRD_PARTY_DIR / "ict_facekit" / "vertex_indices.json"
-    vi_data = json.loads(vi_path.read_text(encoding="utf-8"))
-    expected_expr = set(vi_data.get("expressions", []))
-    fetched_names = {r["name"] for r in ict_records}
-    missing_expr = sorted(e for e in expected_expr if f"{e}.obj" not in fetched_names)
-    if missing_expr:
-        raise RuntimeError(f"Missing FACS expression .obj files declared in vertex_indices.json: {missing_expr}")
+        # Verify vertex_indices.json expression names match fetched FACS .obj files
+        vi_path = THIRD_PARTY_DIR / "ict_facekit" / "vertex_indices.json"
+        vi_data = json.loads(vi_path.read_text(encoding="utf-8"))
+        expected_expr = set(vi_data.get("expressions", []))
+        fetched_names = {r["name"] for r in ict_records}
+        missing_expr = sorted(e for e in expected_expr if f"{e}.obj" not in fetched_names)
+        if missing_expr:
+            raise RuntimeError(f"Missing FACS expression .obj files declared in vertex_indices.json: {missing_expr}")
+
+    studio_hdri_record = fetch_polyhaven_studio_hdri(
+        force=args.force,
+        existing_record=prev_manifest.get("polyhaven_studio_hdri"),
+    )
+    rgbeloader_record = fetch_three_r169_rgbeloader(
+        force=args.force,
+        existing_record=prev_manifest.get("three_r169_rgbeloader"),
+    )
 
     manifest = {
         "generated_at": datetime.now().isoformat(timespec="seconds"),
         "ict_facekit": ict_records,
         "polyhaven_cotton_jersey": polyhaven_records,
+        "polyhaven_studio_hdri": studio_hdri_record,
+        "three_r169_rgbeloader": rgbeloader_record,
         "makehuman_cc0": makehuman_records,
     }
     MANIFEST_PATH.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
@@ -624,6 +830,8 @@ def main() -> None:
         f"FACS={len(ICT_FACS_EXPRESSIONS)}, extra={len(ICT_EXTRA_MORPHS)}, identities={len(ICT_IDENTITY_NAMES)}"
     )
     print(f"Poly Haven cotton_jersey 2K files: {len(polyhaven_records)}")
+    print(f"Poly Haven studio HDRI: {studio_hdri_record['vendor_path']} ({studio_hdri_record['vendor_size_bytes'] / 1024:.1f} KB)")
+    print(f"Three.js r169 RGBELoader: {rgbeloader_record['path']} ({rgbeloader_record['size_bytes'] / 1024:.1f} KB)")
     for mh in makehuman_records:
         print(
             f"MakeHuman {mh['id']}: {mh['extracted_files']} files "

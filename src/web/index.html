@@ -448,6 +448,7 @@
             <button type="button" onclick="resetExplore3DView('angle')" class="viewer-btn">angle</button>
             <button type="button" onclick="resetExplore3DView('eyes')" class="viewer-btn">eyes</button>
             <button type="button" onclick="resetExplore3DView('mouth')" class="viewer-btn">mouth</button>
+            <button type="button" onclick="toggleLightingMode()" id="explore-lighting-toggle-btn" data-lighting-toggle="1" class="viewer-btn viewer-btn--inverted" title="Switch Studio Portrait / Clinical White lighting" aria-pressed="true">studio</button>
             <button type="button" onclick="toggleExplore3DMode()" id="explore-3d-toggle-btn" class="viewer-btn viewer-btn--inverted">png</button>
           </div>
           <a id="explore-download-link" href="#" download class="viewer-btn hidden">download ↓</a>
@@ -546,6 +547,42 @@
     /* ------------------------------------------------------------------
        Theme Management (light / dark / system + View Transitions reveal)
        ------------------------------------------------------------------ */
+    function getStoredLightingMode() {
+      try {
+        const val = localStorage.getItem('anatomica-lighting-mode');
+        return val === 'clinical' ? 'clinical' : 'studio';
+      } catch {
+        return 'studio';
+      }
+    }
+
+    function syncLightingButtons(mode) {
+      const next = mode === 'clinical' ? 'clinical' : 'studio';
+      document.querySelectorAll('[data-lighting-toggle]').forEach(btn => {
+        btn.textContent = next;
+        btn.classList.toggle('viewer-btn--inverted', next === 'studio');
+        btn.setAttribute('aria-pressed', next === 'studio' ? 'true' : 'false');
+        btn.title = next === 'studio'
+          ? 'Studio Portrait lighting active — click for Clinical White'
+          : 'Clinical White lighting active — click for Studio Portrait';
+      });
+    }
+
+    function setLightingModeGlobal(mode) {
+      const next = mode === 'clinical' ? 'clinical' : 'studio';
+      try { localStorage.setItem('anatomica-lighting-mode', next); } catch {}
+      if (window.setAll3DLightingMode) window.setAll3DLightingMode(next);
+      document.querySelectorAll('[id^="viewer-3d-"], #explore-3d-stage').forEach(el => {
+        el._setLightingMode?.(next);
+      });
+      syncLightingButtons(next);
+    }
+
+    function toggleLightingMode() {
+      const current = getStoredLightingMode();
+      setLightingModeGlobal(current === 'studio' ? 'clinical' : 'studio');
+    }
+
     function getStoredTheme() {
       try {
         return localStorage.getItem('anatomica-theme') || 'system';
@@ -1191,6 +1228,7 @@
         const hasGlb = Boolean(data.glb_url);
         const glbUrl = data.glb_url ? `${data.glb_url}?t=${ts}` : '';
         const pngUrl = data.image_url ? `${data.image_url}?t=${ts}` : '';
+        const initLighting = getStoredLightingMode();
         latestArmMedia.arm2 = { rawUrl: data.image_url || '', loadedUrl: pngUrl, glbRawUrl: data.glb_url || '', glbUrl, hasGlb };
         box.innerHTML = `
           <div style="width:100%;display:flex;flex-direction:column;gap:0.35rem;">
@@ -1199,6 +1237,7 @@
               <div class="viewer-controls">
                 ${hasGlb ? `<button type="button" onclick="document.getElementById('${viewerId}')?._resetView?.('front')" class="viewer-btn">front</button>` : ''}
                 ${hasGlb ? `<button type="button" onclick="document.getElementById('${viewerId}')?._resetView?.('angle')" class="viewer-btn">angle</button>` : ''}
+                ${hasGlb ? `<button type="button" onclick="toggleLightingMode()" data-lighting-toggle="1" class="viewer-btn ${initLighting === 'studio' ? 'viewer-btn--inverted' : ''}" title="Switch Studio Portrait / Clinical White lighting" aria-pressed="${initLighting === 'studio' ? 'true' : 'false'}">${initLighting}</button>` : ''}
                 ${hasGlb ? `<button type="button" onclick="toggleArm2Mode('${viewerId}')" id="toggle-${viewerId}" class="viewer-btn viewer-btn--inverted">png</button>` : ''}
                 <button type="button" onclick="openExploreArm('arm2')" class="viewer-btn viewer-btn--icon" title="Maximize 3D model" aria-label="Maximize 3D model">${maximizeIconSvg()}</button>
               </div>
@@ -1208,7 +1247,7 @@
           </div>
         `;
         if (hasGlb && window.mount3DViewer) {
-          setTimeout(() => window.mount3DViewer(viewerId, glbUrl, pngUrl), 20);
+          setTimeout(() => window.mount3DViewer(viewerId, glbUrl, pngUrl, { lightingMode: initLighting }), 20);
         } else {
           document.getElementById(viewerId).classList.add('hidden');
           document.getElementById(`png-${viewerId}`).classList.remove('hidden');
@@ -1823,10 +1862,13 @@
 
       document.getElementById('img-modal').classList.remove('hidden');
       document.body.style.overflow = 'hidden';
+      const initLighting = getStoredLightingMode();
+      syncLightingButtons(initLighting);
       requestAnimationFrame(() => {
         if (window.mount3DViewer) {
           window.mount3DViewer('explore-3d-stage', glbUrl, pngUrl, {
             fillContainer: true,
+            lightingMode: initLighting,
             onLoaded: () => {
               const rig = document.getElementById('explore-3d-stage')?._getRigInfo?.();
               const hasSev = Boolean(rig?.has_severity_deltas);
@@ -2096,6 +2138,7 @@
     window.toggleExplorePenlight = toggleExplorePenlight;
     window.setExplore3DSeverity = setExplore3DSeverity;
     window.toggleExplore3DMode = toggleExplore3DMode;
+    window.toggleLightingMode = toggleLightingMode;
     window.closeLightbox = closeLightbox;
     window.confirmDeleteRun = confirmDeleteRun;
     window.confirmClearAll = confirmClearAll;
