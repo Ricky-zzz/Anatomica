@@ -53,14 +53,14 @@ export const ANATOMICA_VIEWER_CONFIG = Object.freeze({
 export const ANATOMICA_LIGHTING_PRESETS = Object.freeze({
   clinical: Object.freeze({
     toneMapping: THREE.NeutralToneMapping,
-    exposure: 1.04,
+    exposure: 1.06,
     envSource: 'room',
-    environmentIntensity: 0.36,
+    environmentIntensity: 0.32,
     bgType: 'solid',
     bgHex: 0xf4f6fa,
-    keyLight: Object.freeze({ color: 0xfff8ef, intensity: 1.65, position: [1.4, 1.15, 3.1] }),
-    fillLight: Object.freeze({ color: 0xf4f7ff, intensity: 0.78, position: [-1.6, 0.35, 2.8] }),
-    rimLight: Object.freeze({ color: 0xffffff, intensity: 0.40, position: [0.2, 2.2, -1.4] }),
+    keyLight: Object.freeze({ color: 0xfff8ef, intensity: 1.96, position: [1.58, 1.36, 2.66] }),
+    fillLight: Object.freeze({ color: 0xeef4ff, intensity: 0.56, position: [-1.78, 0.26, 2.42] }),
+    rimLight: Object.freeze({ color: 0xf6faff, intensity: 0.86, position: [-0.95, 1.95, -1.95] }),
     hemiLight: Object.freeze({ skyColor: 0xe8eef7, groundColor: 0x3a322d, intensity: 0.0 }),
   }),
   studio: Object.freeze({
@@ -275,12 +275,12 @@ void RE_Direct_AnatomicaSkin(
   // Smoothly gate tight lobe off high-roughness matte zones (painted scalp/hairline >= 0.90) so scalps never shine!
   float tightMask = 1.0 - smoothstep( 0.76, 0.90, material.roughness );
   PhysicalMaterial matBroad = material;
-  matBroad.roughness = clamp( material.roughness * 1.18, 0.35, 0.96 );
+  matBroad.roughness = clamp( material.roughness * 1.14, 0.34, 0.96 );
   PhysicalMaterial matTight = material;
-  matTight.roughness = clamp( material.roughness * 0.46, 0.16, 0.55 );
+  matTight.roughness = clamp( material.roughness * 0.365, 0.155, 0.45 );
   reflectedLight.directSpecular += irradiance * (
-    mix( 1.0, 0.72, tightMask ) * BRDF_GGX( directLight.direction, geometryViewDir, geometryNormal, matBroad ) +
-    ( 0.28 * tightMask ) * BRDF_GGX( directLight.direction, geometryViewDir, geometryNormal, matTight )
+    mix( 1.0, 0.55, tightMask ) * BRDF_GGX( directLight.direction, geometryViewDir, geometryNormal, matBroad ) +
+    ( 0.45 * tightMask ) * BRDF_GGX( directLight.direction, geometryViewDir, geometryNormal, matTight )
   );
 
   float curv = clamp( gAnatomicaSkinAux.x, 0.0, 1.0 );
@@ -569,7 +569,10 @@ function createMaterialForTag(tag, obj, detailCtx = null) {
         const aoInt = typeof skinParams.ao_intensity === 'number' ? skinParams.ao_intensity : 0.30;
         const ccVal = typeof skinParams.clearcoat === 'number' ? skinParams.clearcoat : 0.0;
         const ccRough = ccVal > 0.18 ? Math.max(0.14, 0.50 - (ccVal - 0.14) * 1.1) : 0.50;
-        const specInt = typeof skinParams.specular_intensity === 'number' ? skinParams.specular_intensity : 0.22;
+        const rawSpecInt = typeof skinParams.specular_intensity === 'number' ? skinParams.specular_intensity : 0.22;
+        const specInt = ccVal > 0.01
+          ? Math.min(0.72, rawSpecInt * 1.42)
+          : Math.min(0.43, rawSpecInt * 1.60);
         const mat = new THREE.MeshPhysicalMaterial({
           color: baseColor,
           map: origMat.map || null,
@@ -937,20 +940,20 @@ function createMaterialForTag(tag, obj, detailCtx = null) {
         normalMap: origMat.normalMap || null,
         normalScale: new THREE.Vector2(isBeard ? 0.58 : 0.50, isBeard ? 0.58 : 0.50),
         roughnessMap: origMat.roughnessMap || null,
-        alphaTest: 0.01,
+        alphaTest: isBeard ? 0.04 : 0.14,
         transparent: true,
         depthWrite: false,
-        opacity: isBeard ? 0.86 : 0.88,
+        opacity: isBeard ? 0.86 : 0.84,
         polygonOffset: true,
         polygonOffsetFactor: -0.5,
         polygonOffsetUnits: -0.5,
         roughness: origMat.roughnessMap ? 1.0 : (isBeard ? 0.78 : 0.70),
         metalness: 0.0,
-        specularIntensity: isBeard ? 0.14 : 0.22,
-        sheen: isBeard ? 0.04 : 0.05,
-        sheenRoughness: isBeard ? 0.78 : 0.72,
+        specularIntensity: isBeard ? 0.14 : 0.24,
+        sheen: isBeard ? 0.04 : 0.06,
+        sheenRoughness: isBeard ? 0.78 : 0.70,
         sheenColor: sheenCol,
-        envMapIntensity: isBeard ? 0.10 : 0.12,
+        envMapIntensity: isBeard ? 0.10 : 0.16,
         side: THREE.DoubleSide,
       });
       applyHairAnisotropicSheenShader(wispMat, { isBeard });

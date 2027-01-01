@@ -795,19 +795,22 @@ def _encode_pil_for_glb(
     jpeg_quality: int,
     normal_quality: int,
 ) -> Tuple[bytes, str]:
-    """Encode a PIL image once for GLB embedding (JPEG for opaque RGB, fast PNG for alpha)."""
+    """Encode a PIL image once for GLB embedding (compact JPEG for opaque RGB, PNG for alpha)."""
     has_alpha = pil.mode in ("RGBA", "LA") and pil.getextrema()[-1][0] < 255
     work = pil
     if max_size is not None and max(work.size) > max_size:
-        work = work.resize((max_size, max_size), Image.Resampling.BILINEAR)
+        ratio = float(max_size) / float(max(work.size))
+        new_w = max(2, int(round(work.width * ratio)))
+        new_h = max(2, int(round(work.height * ratio)))
+        work = work.resize((new_w, new_h), Image.Resampling.LANCZOS)
 
     buf = io.BytesIO()
     if has_alpha:
-        work.save(buf, format="PNG", compress_level=5)
+        work.save(buf, format="PNG", compress_level=9, optimize=True)
         return buf.getvalue(), "image/png"
 
     q = normal_quality if is_normal else jpeg_quality
-    work.convert("RGB").save(buf, format="JPEG", quality=int(q), subsampling=0)
+    work.convert("RGB").save(buf, format="JPEG", quality=int(q), optimize=True)
     return buf.getvalue(), "image/jpeg"
 
 
@@ -817,17 +820,19 @@ def _export_ict_glb_fast_jpeg(
     asset_extras: Dict[str, Any],
     morph_targets_by_node: Optional[Dict[str, Dict[str, np.ndarray]]],
     *,
-    jpeg_quality: int = 92,
-    normal_quality: int = 95,
+    jpeg_quality: int = 88,
+    normal_quality: int = 88,
 ) -> bytes:
     """Export scene to GLB 2.0 encoding every unique texture ONCE (no trimesh PNG round-trip).
 
     Temporarily swaps real PIL images on PBRMaterial slots for unique 2x2 RGB sentinel images
     so `trimesh` writes the GLB in milliseconds; then encodes each unique real image directly
     into the binary blob (JPEG for opaque RGB, PNG for RGBA alpha), deduplicates shared images
-    (e.g. sclera/iris L&R), downsamples low-frequency M_Face MR/AO maps to 1024px, and compacts
-    bufferViews in a single pass. Always restores original scene materials in `finally`.
+    (by object id and encoded byte hash), packs M_Face normal/MR/AO at 1024px (while keeping
+    M_Face baseColor at full 2048px and fragment-shader micro-detail normals at full rate),
+    and compacts bufferViews in a single pass. Always restores original scene materials in `finally`.
     """
+    import hashlib
     import pygltflib
 
     tex_slots = (
@@ -843,23 +848,45 @@ def _export_ict_glb_fast_jpeg(
     slot_meta: Dict[int, Dict[str, Any]] = {}
     slot_sentinel: Dict[int, Image.Image] = {}
 
+    def _slot_max_size(mat_name: str, attr: str, im: Image.Image) -> Optional[int]:
+        cur_max = max(im.size)
+        if mat_name == "mat_M_Face":
+            # Preserve full 2048px baseColor for clinical signs & Monk calibration;
+            # pack normal at 1280px (preserves macro wrinkles while Phase 3 fragment shader overlays 512px pores/lips)
+            # and smooth MR/AO maps at 1024px.
+            if attr == "normalTexture" and cur_max > 1280:
+                return 1280
+            if attr in ("metallicRoughnessTexture", "occlusionTexture") and cur_max > 1024:
+                return 1024
+            return None
+        if mat_name == "mat_M_BackHead":
+            if attr in ("normalTexture", "metallicRoughnessTexture", "occlusionTexture") and cur_max > 512:
+                return 512
+            return None
+        if mat_name == "mat_hair_flyaway_cards":
+            if cur_max > 768:
+                return 768
+            return None
+        if mat_name in ("mat_hair_cards", "mat_beard_cards", "mat_eyebrow_cards", "mat_shirt_bust"):
+            if attr in ("normalTexture", "metallicRoughnessTexture", "occlusionTexture") and cur_max > 768:
+                return 768
+            if attr == "baseColorTexture" and mat_name in ("mat_hair_cards", "mat_beard_cards") and cur_max > 896:
+                return 896
+            return None
+        return None
+
     def _register_image(im: Image.Image, mat_name: str, attr: str) -> Image.Image:
         oid = id(im)
         slot = id_to_slot.get(oid)
         is_norm = attr == "normalTexture"
-        # Downsample smooth low-frequency M_Face MR/AO maps during GLB packing only
-        downsample_1k = (
-            mat_name == "mat_M_Face"
-            and attr in ("metallicRoughnessTexture", "occlusionTexture")
-            and max(im.size) > 1024
-        )
+        max_sz = _slot_max_size(mat_name, attr, im)
         if slot is None:
             slot = len(id_to_slot)
             id_to_slot[oid] = slot
             slot_meta[slot] = {
                 "pil": im,
                 "is_normal": is_norm,
-                "max_size": 1024 if downsample_1k else None,
+                "max_size": max_sz,
             }
             sig = (slot & 0xFF, (slot >> 8) & 0xFF, 173)
             # Use RGBA only if original carries meaningful alpha so trimesh keeps alphaMode behavior
@@ -872,8 +899,11 @@ def _export_ict_glb_fast_jpeg(
         else:
             if is_norm:
                 slot_meta[slot]["is_normal"] = True
-            if not downsample_1k:
+            prev_max = slot_meta[slot]["max_size"]
+            if max_sz is None or prev_max is None:
                 slot_meta[slot]["max_size"] = None
+            else:
+                slot_meta[slot]["max_size"] = max(prev_max, max_sz)
         return slot_sentinel[slot]
 
     try:

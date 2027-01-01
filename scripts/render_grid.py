@@ -402,34 +402,50 @@ def main() -> None:
         action="store_true",
         help="Keep .glb files in full mode (slices mode always keeps .glb files).",
     )
+    parser.add_argument(
+        "--lighting-mode",
+        choices=["clinical", "studio"],
+        default="clinical",
+        help="Offscreen WebGL2 lighting mode (default: clinical).",
+    )
     args = parser.parse_args()
 
     out_dir = args.out_dir or (settings.results_dir / "grids" / args.engine)
     out_dir.mkdir(parents=True, exist_ok=True)
     signs_catalog = _load_signs_catalog(settings.signs_catalog_path)
     renderer = create_parametric_renderer(engine=args.engine)
+    if hasattr(renderer, "lighting_mode"):
+        renderer.lighting_mode = args.lighting_mode
 
-    if args.mode == "slices":
-        manifest = run_slices(
-            renderer=renderer,
-            engine=args.engine,
-            out_dir=out_dir,
-            signs_catalog=signs_catalog,
-            thumb_size=args.thumb_size,
-            keep_glb=True,
-        )
-    else:
-        manifest = run_full(
-            renderer=renderer,
-            engine=args.engine,
-            out_dir=out_dir,
-            signs_catalog=signs_catalog,
-            thumb_size=args.thumb_size,
-            keep_glb=bool(args.keep_glb),
-        )
+    try:
+        if args.mode == "slices":
+            manifest = run_slices(
+                renderer=renderer,
+                engine=args.engine,
+                out_dir=out_dir,
+                signs_catalog=signs_catalog,
+                thumb_size=args.thumb_size,
+                keep_glb=True,
+            )
+        else:
+            manifest = run_full(
+                renderer=renderer,
+                engine=args.engine,
+                out_dir=out_dir,
+                signs_catalog=signs_catalog,
+                thumb_size=args.thumb_size,
+                keep_glb=bool(args.keep_glb),
+            )
+    finally:
+        try:
+            from src.renderers.web_capture import shutdown_web_capture
+
+            shutdown_web_capture()
+        except Exception:
+            pass
 
     print(
-        f"Completed {args.mode} grid for engine={args.engine}: "
+        f"Completed {args.mode} grid for engine={args.engine} lighting={args.lighting_mode}: "
         f"{manifest['total_renders']} renders, "
         f"ict_native={manifest['ict_native_count']}/{manifest['total_renders']}, "
         f"flame_native={manifest['flame_native_count']}/{manifest['total_renders']}, "

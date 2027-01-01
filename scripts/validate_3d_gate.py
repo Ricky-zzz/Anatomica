@@ -1,22 +1,30 @@
-"""Dual 3D Verification Gate for Anatomica Arm 2 (v3 ICT-FaceKit default; v2 FLAME supported).
+"""Dual 3D Verification Gate for Anatomica Arm 2 (v4 Phases 1-3 ICT-FaceKit default; v2 FLAME supported).
 
-Branch A — Deterministic Integrity & Performance Checks:
-  1. Zero vertex drift across PBR / attachments / morph stages (0.0 mm).
+Note: Phase 4 (Face Customizer: ict_sculpt_basis.npz, jaw_width_R, test_v4_phase4_customizer.py)
+is intentionally deferred to additional.md and excluded from this v4-final release gate.
+
+Branch A — Deterministic Integrity, Calibration, Dual-Mode Performance & School-PC Weight Audit:
+  1. Zero rest-pose vertex drift (0.0 mm) across PBR / attachments / morphs.
   2. glTF 2.0 round-trip integrity (pygltflib + trimesh process=False, UVs, PBR textures,
-     all 15 ICT FACS morph targets [or 13 FLAME targets in v2], node extras, rig metadata,
-     deterministic GLB SHA-256).
-  3. Unilateral asymmetry parity (right ptosis, right facial_droop + CN VII gains,
-     and right custom_cues swelling in v3).
-  4. CIELAB Monk 1-10 calibration (texture mean dE00 < 0.5, optional rendered cheek mean dE00 < 3.5).
-  5. Live WebGL2 performance & warm Playwright PNG capture latency (< 1000 ms) [v3].
+     all 15 ICT FACS morph targets [or 13 FLAME targets in v2], v4 node extras including
+     micro_detail_strength, draped bust TEXCOORD_1 + occlusionTexture.texCoord == 1,
+     hair_flyaway_cards, rig metadata, deterministic GLB SHA-256).
+  3. Unilateral asymmetry parity (right ptosis, right CN VII facial droop, right custom_cues swelling).
+  4. Clinical Mode CIELAB Monk 1-10 calibration (texture mean dE00 < 0.5, rendered cheek mean dE00 < 3.5).
+  5. Dual-Mode WebGL2 FPS & shader audit in BOTH `clinical` and `studio` modes
+     (>= 55 FPS, target 60 FPS, zero GLSL/WebGL errors, warm Playwright PNG capture < 1000 ms).
+  6. School-Use Weight Audit: total cached static browser payload under `src/web/vendor/`
+     (< 3.5 MiB) and average `.glb` file size (< 8.0 MB).
 
 Branch B — Perceptual Face Realism Benchmark (CPU pyiqa topiq_nr-face):
-  - Paired comparison across matching v1 vs v2 vs v3 grid PNGs (plus any non-mock Arm 1 PNGs),
-    requiring v3_mean > v2_mean (> 0.7479) and v3_mean > v1_mean (> 0.6808).
+  - Paired comparison across matched prompts for v1-preoral (0.6808), v2-final (0.7479),
+    v3-final (0.7630), v4-clinical, and v4-studio (plus any non-mock Arm 1 PNGs),
+    requiring v4_studio_mean > 0.7630 and v4_clinical_mean >= 0.7630.
 
 Usage:
     .venv\\Scripts\\python.exe scripts/validate_3d_gate.py
     .venv\\Scripts\\python.exe scripts/validate_3d_gate.py --fast-monk
+    .venv\\Scripts\\python.exe scripts/validate_3d_gate.py --output results/v4_qa/gate_report_v4.json
     .venv\\Scripts\\python.exe scripts/validate_3d_gate.py --engine v2 --fast-monk
 """
 
@@ -75,6 +83,15 @@ from src.schema.trait_schema import (
     TraitSchema,
 )
 from src.utils.iqa import is_iqa_available, resolve_topiq_face_metric, score_topiq_nr_face
+
+# Documented thesis release baselines (Branch B topiq_nr-face)
+V1_PREORAL_TOPIQ_BASELINE = 0.6808
+V2_FINAL_TOPIQ_BASELINE = 0.7479
+V3_FINAL_TOPIQ_BASELINE = 0.7630
+
+VENDOR_DIR = BASE_DIR / "src" / "web" / "vendor"
+SCHOOL_VENDOR_LIMIT_MIB = 3.5
+SCHOOL_GLB_MEAN_LIMIT_MB = 8.0
 
 
 def _head_verts_from_glb(glb_path: Path, node_name: str) -> np.ndarray:
@@ -157,7 +174,7 @@ def check_zero_vertex_drift(tmp_dir: Path, engine: str = "v3") -> Dict[str, Any]
 
 
 def check_gltf_roundtrip(tmp_dir: Path, engine: str = "v3") -> Dict[str, Any]:
-    """Verify deterministic GLB SHA-256, pygltflib & trimesh round-trip, UVs, PBR maps, and morph targets."""
+    """Verify deterministic GLB SHA-256, pygltflib & trimesh round-trip, UVs, PBR maps, v4 extras, and morph targets."""
     schema = TraitSchema(
         sex=Sex.FEMALE,
         age=AgeGroup.ADULT,
@@ -175,7 +192,8 @@ def check_gltf_roundtrip(tmp_dir: Path, engine: str = "v3") -> Dict[str, Any]:
     glb_a = Path(res_a.metadata["glb_path"])
     glb_b = Path(res_b.metadata["glb_path"])
 
-    sha_a = hashlib.sha256(glb_a.read_bytes()).hexdigest()
+    glb_bytes_a = glb_a.read_bytes()
+    sha_a = hashlib.sha256(glb_bytes_a).hexdigest()
     sha_b = hashlib.sha256(glb_b.read_bytes()).hexdigest()
     deterministic = sha_a == sha_b
 
@@ -190,7 +208,9 @@ def check_gltf_roundtrip(tmp_dir: Path, engine: str = "v3") -> Dict[str, Any]:
     uv = getattr(head_geom.visual, "uv", None)
     uv_ok = uv is not None and len(uv) == n_verts and float(uv.min()) >= -1e-4 and float(uv.max()) <= 1.0001
 
-    mesh_by_node = {n.name: g.meshes[n.mesh] for n in g.nodes if n.mesh is not None}
+    node_by_name = {n.name: n for n in g.nodes if n.name}
+    mesh_by_node = {n.name: g.meshes[n.mesh] for n in g.nodes if n.mesh is not None and n.name}
+    v4_extras_ok = True
     if engine == "v3":
         required_tagged = {
             "M_Face",
@@ -204,6 +224,7 @@ def check_gltf_roundtrip(tmp_dir: Path, engine: str = "v3") -> Dict[str, Any]:
             "eye_cornea_left",
             "eyebrow_cards",
             "hair_cards",
+            "hair_flyaway_cards",
             "shirt_bust",
         }
         present_tagged = {
@@ -213,6 +234,20 @@ def check_gltf_roundtrip(tmp_dir: Path, engine: str = "v3") -> Dict[str, Any]:
         }
         node_extras_ok = present_tagged == required_tagged
         geom_count_ok = n_verts == 9547 and n_faces == 18460
+
+        # v4 Phase 3 node & material checks (micro_detail_strength + draped bust UV1 AO)
+        face_skin_params = ((node_by_name.get("M_Face").extras or {}).get("anatomica_skin_params") or {}) if "M_Face" in node_by_name else {}
+        micro_detail_ok = "micro_detail_strength" in face_skin_params
+        shirt_prim = mesh_by_node["shirt_bust"].primitives[0] if "shirt_bust" in mesh_by_node else None
+        shirt_mat = g.materials[shirt_prim.material] if (shirt_prim is not None and shirt_prim.material is not None) else None
+        draped_bust_ok = bool(
+            shirt_prim is not None
+            and shirt_prim.attributes.TEXCOORD_1 is not None
+            and shirt_mat is not None
+            and shirt_mat.occlusionTexture is not None
+            and shirt_mat.occlusionTexture.texCoord == 1
+        )
+        v4_extras_ok = micro_detail_ok and draped_bust_ok
     else:
         node_extras_ok = all(
             (n.extras or {}).get("anatomica_material") is not None
@@ -233,9 +268,8 @@ def check_gltf_roundtrip(tmp_dir: Path, engine: str = "v3") -> Dict[str, Any]:
             accessors_ok = False
             break
 
-    glb_raw = glb_a.read_bytes()
     pbr_tags_ok = all(
-        tag in glb_raw
+        tag in glb_bytes_a
         for tag in (b"baseColorTexture", b"normalTexture", b"metallicRoughnessTexture", b"occlusionTexture")
     )
     rig_ok = bool(((g.asset.extras or {}).get("anatomica_rig") or {}).get("smile_right_gain", 1.0) < 0.25)
@@ -247,6 +281,7 @@ def check_gltf_roundtrip(tmp_dir: Path, engine: str = "v3") -> Dict[str, Any]:
             geom_count_ok,
             uv_ok,
             node_extras_ok,
+            v4_extras_ok,
             targets_ok,
             accessors_ok,
             pbr_tags_ok,
@@ -257,12 +292,15 @@ def check_gltf_roundtrip(tmp_dir: Path, engine: str = "v3") -> Dict[str, Any]:
         "passed": passed,
         "engine": engine,
         "glb_sha256": sha_a,
+        "glb_size_bytes": len(glb_bytes_a),
+        "glb_size_mb": round(len(glb_bytes_a) / (1024.0 * 1024.0), 3),
         "deterministic": deterministic,
         "head_node": head_node,
         "head_vertices": n_verts,
         "head_faces": n_faces,
         "uv_ok": uv_ok,
         "node_extras_ok": node_extras_ok,
+        "v4_extras_ok": v4_extras_ok,
         "morph_targets_count": len(target_names),
         "accessors_ok": accessors_ok,
         "pbr_tags_ok": pbr_tags_ok,
@@ -419,7 +457,7 @@ def _project_ict_cheek_pixels(
     img_size: int,
     has_shirt: bool = True,
 ) -> Tuple[np.ndarray, np.ndarray]:
-    """Project ICT mid-cheek vertices through the exact frontal Three.js viewer camera."""
+    """Project ICT mid-cheek vertices through the exact frontal 28 deg Three.js viewer camera."""
     cam_pos = np.array([0.0, -0.14 if has_shirt else -0.04, 5.60 if has_shirt else 4.92], dtype=np.float64)
     fov_deg = 28.0
     face_v = ict.submeshes["M_Face"].orig_v
@@ -441,7 +479,7 @@ def _project_ict_cheek_pixels(
 
 
 def check_monk_calibration(tmp_dir: Path, fast: bool = False, engine: str = "v3") -> Dict[str, Any]:
-    """Verify CIELAB Monk 1-10 cheek fidelity (texture-space always, rendered optional for speed)."""
+    """Verify Clinical Mode CIELAB Monk 1-10 cheek fidelity (texture < 0.5, rendered < 3.5)."""
     if engine == "v3":
         ict = load_ict_model()
         base_schema = TraitSchema(
@@ -453,14 +491,17 @@ def check_monk_calibration(tmp_dir: Path, fast: bool = False, engine: str = "v3"
             signs=[],
         )
         shape = evaluate_demographic_shape(ict, schema=base_schema, age_years=28.0)
-        renderer = None if fast else ParametricRenderer(engine="v3", render_size=512)
+        renderer = None if fast else ParametricRenderer(engine="v3", render_size=512, lighting_mode="clinical")
         tex_des: List[float] = []
         ren_des: List[float] = []
+        per_tone: Dict[str, Dict[str, float]] = {}
 
         for tone in MonkSkinTone:
             schema = base_schema.model_copy(update={"skin_tone": tone})
             pbr = compose_ict_skin_pbr(schema, age_years=28.0, face_resolution=1024, backhead_resolution=512, use_cache=True)
-            tex_des.append(float(pbr.texture_de00))
+            t_de = float(pbr.texture_de00)
+            tex_des.append(t_de)
+            per_tone[tone.value] = {"texture_de00": round(t_de, 3)}
 
             if renderer is not None:
                 out_png = tmp_dir / f"monk_{tone.value}.png"
@@ -475,7 +516,9 @@ def check_monk_calibration(tmp_dir: Path, fast: bool = False, engine: str = "v3"
                 ren_lab = srgb_to_lab(np.concatenate(samples, axis=0)).mean(axis=0)
                 target_rgb = np.array(MONK_PALETTE[tone.value], dtype=np.float32) / 255.0
                 target_lab = srgb_to_lab(target_rgb[None, :])[0]
-                ren_des.append(float(ciede2000(target_lab, ren_lab)))
+                r_de = float(ciede2000(target_lab, ren_lab))
+                ren_des.append(r_de)
+                per_tone[tone.value]["rendered_de00"] = round(r_de, 3)
 
         tex_mean = float(np.mean(tex_des))
         tex_max = float(np.max(tex_des))
@@ -483,6 +526,7 @@ def check_monk_calibration(tmp_dir: Path, fast: bool = False, engine: str = "v3"
         result: Dict[str, Any] = {
             "passed": passed,
             "engine": "v3",
+            "lighting_mode": "clinical",
             "fast_mode": fast,
             "texture_mean_de00": round(tex_mean, 3),
             "texture_max_de00": round(tex_max, 3),
@@ -492,6 +536,7 @@ def check_monk_calibration(tmp_dir: Path, fast: bool = False, engine: str = "v3"
             ren_max = float(np.max(ren_des))
             result["rendered_mean_de00"] = round(ren_mean, 3)
             result["rendered_max_de00"] = round(ren_max, 3)
+            result["per_tone"] = per_tone
             result["passed"] = bool(passed and ren_mean < 3.5 and ren_max <= 6.5)
         return result
 
@@ -553,7 +598,12 @@ def check_monk_calibration(tmp_dir: Path, fast: bool = False, engine: str = "v3"
 
 
 def check_performance_and_fps(tmp_dir: Path, engine: str = "v3") -> Dict[str, Any]:
-    """Verify warm Playwright offscreen capture < 1000 ms and live WebGL2 FPS (~60 FPS)."""
+    """Audit dual-mode WebGL2 FPS (>= 55 FPS), GLSL errors (0), and warm Playwright PNG capture (< 1000 ms).
+
+    Uses the standard v3/v4 teen patient with bilateral epiphora + rhinorrhea, exercising
+    dual-pass wavy_layered hair + feathered brows + micro-detail skin + iris parallax +
+    draped collar + wet secretions in both clinical and studio modes.
+    """
     schema = TraitSchema(
         sex=Sex.FEMALE,
         age=AgeGroup.ADOLESCENT,
@@ -565,28 +615,133 @@ def check_performance_and_fps(tmp_dir: Path, engine: str = "v3") -> Dict[str, An
             ClinicalSign(sign="rhinorrhea", severity=Severity.MODERATE, region="nose"),
         ],
     )
-    renderer = ParametricRenderer(engine=engine, offscreen_backend="web", render_size=1024)
-    # First capture warms up Playwright Chromium + Three.js page
-    res_warm = renderer.render(schema, tmp_dir / "perf_warmup.png")
-    glb_path = Path(res_warm.metadata["glb_path"])
+    renderer = ParametricRenderer(engine=engine, offscreen_backend="web", render_size=1024, lighting_mode="clinical")
+    res_build = renderer.render(schema, tmp_dir / "perf_build.png")
+    glb_path = Path(res_build.metadata["glb_path"])
 
-    # Second capture measures true warm Playwright PNG latency
-    t0 = time.perf_counter()
-    cap = capture_glb_png(glb_path, tmp_dir / "perf_measured.png", size=1024)
-    warm_capture_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+    modes_out: Dict[str, Any] = {}
+    all_errors: List[str] = []
+    gl_renderer = None
 
-    fps_info = benchmark_glb_fps(glb_path, size=1024, frames=90)
-    fps = float(fps_info.get("fps") or 0.0)
-    webgl_errors = list(fps_info.get("webglErrors") or [])
+    for mode, expected_env in (("clinical", "room"), ("studio", "hdri")):
+        # Warm up this specific lighting mode (envMap + toneMapping shader programs) before timing warm captures
+        capture_glb_png(glb_path, tmp_dir / f"perf_warmup_{mode}.png", size=1024, lighting_mode=mode)
+        capture_times: List[float] = []
+        cap_errs: List[str] = []
+        cap: Dict[str, Any] = {}
+        for rep in range(3):
+            t0 = time.perf_counter()
+            cap = capture_glb_png(glb_path, tmp_dir / f"perf_measured_{mode}_{rep}.png", size=1024, lighting_mode=mode)
+            capture_times.append((time.perf_counter() - t0) * 1000.0)
+            cap_errs.extend(list(cap.get("shader_errors") or []))
+        warm_ms = round(float(statistics.median(capture_times)), 2)
+        fps_info = benchmark_glb_fps(glb_path, size=1024, frames=90, lighting_mode=mode)
+        fps = float(fps_info.get("fps") or 0.0)
+        fps_errs = list(fps_info.get("shaderErrors") or fps_info.get("webglErrors") or [])
+        errs = cap_errs + fps_errs
+        all_errors.extend(errs)
+        gl_renderer = gl_renderer or cap.get("gl_renderer") or fps_info.get("glRenderer")
+        env_source = fps_info.get("envSource") or cap.get("env_source")
+        mode_passed = (
+            (warm_ms < 1000.0)
+            and (fps >= 55.0)
+            and (len(errs) == 0)
+            and (env_source == expected_env)
+        )
+        modes_out[mode] = {
+            "passed": mode_passed,
+            "warm_capture_ms": warm_ms,
+            "warm_capture_samples_ms": [round(x, 1) for x in capture_times],
+            "fps": round(fps, 1),
+            "avg_frame_ms": fps_info.get("avgFrameMs"),
+            "env_source": env_source,
+            "webgl_error_count": len(errs),
+            "errors": errs[:5],
+        }
 
-    passed = (res_warm.error is None) and (warm_capture_ms < 1000.0) and (fps >= 50.0) and (len(webgl_errors) == 0)
+    passed = (res_build.error is None) and all(m["passed"] for m in modes_out.values())
     return {
         "passed": passed,
         "engine": engine,
-        "warm_capture_ms": warm_capture_ms,
-        "fps": round(fps, 1),
-        "gl_renderer": cap.get("gl_renderer") or fps_info.get("glRenderer"),
-        "webgl_error_count": len(webgl_errors),
+        "gl_renderer": gl_renderer,
+        "warm_capture_ms": modes_out["clinical"]["warm_capture_ms"],
+        "studio_warm_capture_ms": modes_out["studio"]["warm_capture_ms"],
+        "fps": modes_out["clinical"]["fps"],
+        "studio_fps": modes_out["studio"]["fps"],
+        "webgl_error_count": len(all_errors),
+        "clinical": modes_out["clinical"],
+        "studio": modes_out["studio"],
+    }
+
+
+def check_school_weight_audit(
+    tmp_dir: Path,
+    glb_dir: Optional[Path] = None,
+    engine: str = "v3",
+) -> Dict[str, Any]:
+    """Audit total cached static browser payload under src/web/vendor/ (< 3.5 MiB) and mean .glb size (< 8 MB)."""
+    vendor_files: Dict[str, int] = {}
+    vendor_total_bytes = 0
+    if VENDOR_DIR.exists():
+        for p in sorted(VENDOR_DIR.rglob("*")):
+            if p.is_file():
+                rel = p.relative_to(VENDOR_DIR).as_posix()
+                sz = int(p.stat().st_size)
+                vendor_files[rel] = sz
+                vendor_total_bytes += sz
+
+    vendor_total_mib = vendor_total_bytes / (1024.0 * 1024.0)
+    vendor_total_mb_dec = vendor_total_bytes / 1_000_000.0
+
+    # Measure average .glb size from v4 grid directory when available, else render a representative 3-patient sample
+    glb_paths: List[Path] = []
+    glb_source = "none"
+    candidate_dir = glb_dir or (BASE_DIR / "results" / "grids" / "v4_clinical")
+    if candidate_dir.exists():
+        glb_paths = sorted(candidate_dir.rglob("*.glb"))
+        if glb_paths:
+            glb_source = str(candidate_dir.relative_to(BASE_DIR).as_posix()) if candidate_dir.is_relative_to(BASE_DIR) else str(candidate_dir)
+
+    if not glb_paths and engine == "v3":
+        glb_source = "synthetic_3_archetype_sample"
+        r = ParametricRenderer(engine="v3", offscreen_backend="pyrender", render_size=256)
+        samples = [
+            TraitSchema(sex=Sex.FEMALE, age=AgeGroup.INFANT, age_years=0.8, skin_tone=MonkSkinTone.MONK_02),
+            TraitSchema(sex=Sex.FEMALE, age=AgeGroup.ADULT, age_years=28.0, skin_tone=MonkSkinTone.MONK_04),
+            TraitSchema(
+                sex=Sex.MALE,
+                age=AgeGroup.ADULT,
+                age_years=32.0,
+                skin_tone=MonkSkinTone.MONK_05,
+                parametric_overrides={"hair_style": "swept_medium", "beard_style": "full"},
+            ),
+        ]
+        for idx, sc in enumerate(samples):
+            res = r.render(sc, tmp_dir / f"weight_sample_{idx}.png")
+            if res.metadata.get("glb_path"):
+                glb_paths.append(Path(res.metadata["glb_path"]))
+
+    glb_sizes_mb = [p.stat().st_size / (1024.0 * 1024.0) for p in glb_paths if p.exists()]
+    glb_mean_mb = float(statistics.mean(glb_sizes_mb)) if glb_sizes_mb else 0.0
+    glb_max_mb = float(max(glb_sizes_mb)) if glb_sizes_mb else 0.0
+    glb_min_mb = float(min(glb_sizes_mb)) if glb_sizes_mb else 0.0
+
+    vendor_ok = vendor_total_bytes > 0 and vendor_total_mib < SCHOOL_VENDOR_LIMIT_MIB
+    glb_ok = bool(glb_sizes_mb) and glb_mean_mb < SCHOOL_GLB_MEAN_LIMIT_MB
+    return {
+        "passed": bool(vendor_ok and glb_ok),
+        "vendor_file_count": len(vendor_files),
+        "vendor_total_bytes": vendor_total_bytes,
+        "vendor_total_mib": round(vendor_total_mib, 3),
+        "vendor_total_mb_decimal": round(vendor_total_mb_dec, 3),
+        "vendor_limit_mib": SCHOOL_VENDOR_LIMIT_MIB,
+        "vendor_files": vendor_files,
+        "glb_source": glb_source,
+        "glb_count": len(glb_sizes_mb),
+        "glb_mean_mb": round(glb_mean_mb, 3),
+        "glb_min_mb": round(glb_min_mb, 3),
+        "glb_max_mb": round(glb_max_mb, 3),
+        "glb_mean_limit_mb": SCHOOL_GLB_MEAN_LIMIT_MB,
     }
 
 
@@ -606,15 +761,24 @@ def run_branch_b_iqa(
     v1_dir: Path = BASE_DIR / "results" / "grids" / "v1",
     v2_dir: Path = BASE_DIR / "results" / "grids" / "v2",
     v3_dir: Optional[Path] = BASE_DIR / "results" / "grids" / "v3",
+    v4_clinical_dir: Optional[Path] = BASE_DIR / "results" / "grids" / "v4_clinical",
+    v4_studio_dir: Optional[Path] = BASE_DIR / "results" / "grids" / "v4_studio",
     arm1_dir: Path = BASE_DIR / "results" / "arm1",
     engine: str = "v3",
 ) -> Dict[str, Any]:
-    """Score perceptual facial quality via pyiqa topiq_nr-face across v1, v2, v3, and Arm 1 renders."""
+    """Score perceptual facial quality via pyiqa topiq_nr-face across v1, v2, v3, v4-clinical, v4-studio, and Arm 1."""
     if not is_iqa_available():
         return {"available": False, "passed": False, "reason": "pyiqa/torch not installed"}
 
     metric_name = resolve_topiq_face_metric()
     use_v3 = (engine == "v3") and (v3_dir is not None) and v3_dir.exists()
+    use_v4 = (
+        (engine == "v3")
+        and (v4_clinical_dir is not None)
+        and v4_clinical_dir.exists()
+        and (v4_studio_dir is not None)
+        and v4_studio_dir.exists()
+    )
 
     paired_rel_paths: List[Path] = []
     if v1_dir.exists() and v2_dir.exists():
@@ -624,33 +788,77 @@ def run_branch_b_iqa(
                 continue
             for p1 in sorted(s1.glob("*.png")):
                 rel = Path(sub) / p1.name
-                if (v2_dir / rel).exists() and (not use_v3 or (v3_dir / rel).exists()):  # type: ignore[operator]
+                ok = (v2_dir / rel).exists()
+                if use_v3 and v3_dir is not None:
+                    ok = ok and (v3_dir / rel).exists()
+                if use_v4 and v4_clinical_dir is not None and v4_studio_dir is not None:
+                    ok = ok and (v4_clinical_dir / rel).exists() and (v4_studio_dir / rel).exists()
+                if ok:
                     paired_rel_paths.append(rel)
 
     v1_scores: List[float] = []
     v2_scores: List[float] = []
     v3_scores: List[float] = []
+    v4_clin_scores: List[float] = []
+    v4_stud_scores: List[float] = []
+    by_section: Dict[str, Dict[str, List[float]]] = {
+        sec: {"v1": [], "v2": [], "v3": [], "v4_clinical": [], "v4_studio": []}
+        for sec in ("archetypes", "signs", "monk")
+    }
     paired_rows: List[Dict[str, Any]] = []
 
     for rel in paired_rel_paths:
+        sec = rel.parts[0]
         s_v1 = score_topiq_nr_face(v1_dir / rel, metric_name=metric_name)
         s_v2 = score_topiq_nr_face(v2_dir / rel, metric_name=metric_name)
         s_v3 = score_topiq_nr_face(v3_dir / rel, metric_name=metric_name) if (use_v3 and v3_dir is not None) else None
-        if s_v1 is not None and s_v2 is not None and (not use_v3 or s_v3 is not None):
-            v1_scores.append(s_v1)
-            v2_scores.append(s_v2)
-            row: Dict[str, Any] = {
-                "case": rel.as_posix(),
-                "v1": s_v1,
-                "v2": s_v2,
-                "v2_minus_v1": round(s_v2 - s_v1, 5),
-            }
+        s_v4c = (
+            score_topiq_nr_face(v4_clinical_dir / rel, metric_name=metric_name)
+            if (use_v4 and v4_clinical_dir is not None)
+            else None
+        )
+        s_v4s = (
+            score_topiq_nr_face(v4_studio_dir / rel, metric_name=metric_name)
+            if (use_v4 and v4_studio_dir is not None)
+            else None
+        )
+        valid = (
+            s_v1 is not None
+            and s_v2 is not None
+            and (not use_v3 or s_v3 is not None)
+            and (not use_v4 or (s_v4c is not None and s_v4s is not None))
+        )
+        if not valid:
+            continue
+
+        v1_scores.append(s_v1)  # type: ignore[arg-type]
+        v2_scores.append(s_v2)  # type: ignore[arg-type]
+        by_section[sec]["v1"].append(s_v1)  # type: ignore[arg-type]
+        by_section[sec]["v2"].append(s_v2)  # type: ignore[arg-type]
+        row: Dict[str, Any] = {
+            "case": rel.as_posix(),
+            "v1": s_v1,
+            "v2": s_v2,
+            "v2_minus_v1": round(s_v2 - s_v1, 5),  # type: ignore[operator]
+        }
+        if s_v3 is not None:
+            v3_scores.append(s_v3)
+            by_section[sec]["v3"].append(s_v3)
+            row["v3"] = s_v3
+            row["v3_minus_v2"] = round(s_v3 - s_v2, 5)  # type: ignore[operator]
+            row["v3_minus_v1"] = round(s_v3 - s_v1, 5)  # type: ignore[operator]
+        if s_v4c is not None and s_v4s is not None:
+            v4_clin_scores.append(s_v4c)
+            v4_stud_scores.append(s_v4s)
+            by_section[sec]["v4_clinical"].append(s_v4c)
+            by_section[sec]["v4_studio"].append(s_v4s)
+            row["v4_clinical"] = s_v4c
+            row["v4_studio"] = s_v4s
             if s_v3 is not None:
-                v3_scores.append(s_v3)
-                row["v3"] = s_v3
-                row["v3_minus_v2"] = round(s_v3 - s_v2, 5)
-                row["v3_minus_v1"] = round(s_v3 - s_v1, 5)
-            paired_rows.append(row)
+                row["v4_clinical_minus_v3"] = round(s_v4c - s_v3, 5)
+                row["v4_studio_minus_v3"] = round(s_v4s - s_v3, 5)
+            row["v4_studio_minus_clinical"] = round(s_v4s - s_v4c, 5)
+        paired_rows.append(row)
 
     arm1_scores: List[float] = []
     if arm1_dir.exists():
@@ -664,24 +872,37 @@ def run_branch_b_iqa(
     v1_stat = _summarize_scores(v1_scores)
     v2_stat = _summarize_scores(v2_scores)
     v3_stat = _summarize_scores(v3_scores)
+    v4c_stat = _summarize_scores(v4_clin_scores)
+    v4s_stat = _summarize_scores(v4_stud_scores)
     arm1_stat = _summarize_scores(arm1_scores)
-    v2_v1_delta = (
-        round(float(v2_stat["mean"] - v1_stat["mean"]), 4)
-        if (v1_stat["mean"] is not None and v2_stat["mean"] is not None)
-        else None
-    )
-    v3_v2_delta = (
-        round(float(v3_stat["mean"] - v2_stat["mean"]), 4)
-        if (v3_stat["mean"] is not None and v2_stat["mean"] is not None)
-        else None
-    )
-    v3_v1_delta = (
-        round(float(v3_stat["mean"] - v1_stat["mean"]), 4)
-        if (v3_stat["mean"] is not None and v1_stat["mean"] is not None)
-        else None
-    )
 
-    if engine == "v3":
+    def _delta(a: Optional[float], b: Optional[float]) -> Optional[float]:
+        return round(float(a - b), 4) if (a is not None and b is not None) else None
+
+    v2_v1_delta = _delta(v2_stat["mean"], v1_stat["mean"])
+    v3_v2_delta = _delta(v3_stat["mean"], v2_stat["mean"])
+    v3_v1_delta = _delta(v3_stat["mean"], v1_stat["mean"])
+    v4c_v3_delta = _delta(v4c_stat["mean"], v3_stat["mean"])
+    v4s_v3_delta = _delta(v4s_stat["mean"], v3_stat["mean"])
+    v4c_v3_final_delta = _delta(v4c_stat["mean"], V3_FINAL_TOPIQ_BASELINE)
+    v4s_v3_final_delta = _delta(v4s_stat["mean"], V3_FINAL_TOPIQ_BASELINE)
+    v4s_v2_delta = _delta(v4s_stat["mean"], v2_stat["mean"])
+    v4s_v1_delta = _delta(v4s_stat["mean"], v1_stat["mean"])
+
+    section_summary = {
+        sec: {k: _summarize_scores(vals)["mean"] for k, vals in buckets.items() if vals}
+        for sec, buckets in by_section.items()
+    }
+
+    if engine == "v3" and use_v4:
+        passed = bool(
+            paired_rows
+            and v4s_stat["mean"] is not None
+            and v4c_stat["mean"] is not None
+            and float(v4s_stat["mean"]) > V3_FINAL_TOPIQ_BASELINE
+            and float(v4c_stat["mean"]) >= V3_FINAL_TOPIQ_BASELINE
+        )
+    elif engine == "v3":
         passed = bool(
             use_v3
             and paired_rows
@@ -698,13 +919,27 @@ def run_branch_b_iqa(
         "engine": engine,
         "metric": metric_name,
         "paired_count": len(paired_rows),
+        "baselines": {
+            "v1_preoral": V1_PREORAL_TOPIQ_BASELINE,
+            "v2_final": V2_FINAL_TOPIQ_BASELINE,
+            "v3_final": V3_FINAL_TOPIQ_BASELINE,
+        },
         "v1": v1_stat,
         "v2": v2_stat,
         "v3": v3_stat if use_v3 else None,
+        "v4_clinical": v4c_stat if use_v4 else None,
+        "v4_studio": v4s_stat if use_v4 else None,
         "arm1": arm1_stat,
+        "by_section_mean": section_summary,
         "v2_minus_v1_mean_delta": v2_v1_delta,
         "v3_minus_v2_mean_delta": v3_v2_delta,
         "v3_minus_v1_mean_delta": v3_v1_delta,
+        "v4_clinical_minus_v3_grid_delta": v4c_v3_delta,
+        "v4_studio_minus_v3_grid_delta": v4s_v3_delta,
+        "v4_clinical_minus_v3_final_delta": v4c_v3_final_delta,
+        "v4_studio_minus_v3_final_delta": v4s_v3_final_delta,
+        "v4_studio_minus_v2_delta": v4s_v2_delta,
+        "v4_studio_minus_v1_delta": v4s_v1_delta,
         "passed": passed,
         "paired_details": paired_rows,
     }
@@ -716,9 +951,19 @@ def run_verification_gate(
     fast_monk: bool = False,
     engine: str = "v3",
     skip_perf: bool = False,
+    v4_clinical_dir: Optional[Path] = None,
+    v4_studio_dir: Optional[Path] = None,
 ) -> Dict[str, Any]:
-    """Run Branch A integrity checks and optional Branch B IQA comparison."""
-    out_p = output_path or (BASE_DIR / "results" / "grids" / engine / "gate_report.json")
+    """Run Branch A integrity/calibration/perf/weight checks and optional Branch B IQA comparison."""
+    v4c_dir = v4_clinical_dir or (BASE_DIR / "results" / "grids" / "v4_clinical")
+    v4s_dir = v4_studio_dir or (BASE_DIR / "results" / "grids" / "v4_studio")
+    default_out = (
+        BASE_DIR / "results" / "v4_qa" / "gate_report_v4.json"
+        if engine == "v3"
+        else BASE_DIR / "results" / "grids" / engine / "gate_report.json"
+    )
+    out_p = output_path or default_out
+
     with tempfile.TemporaryDirectory(prefix="anatomica_gate_") as tmp_str:
         tmp_dir = Path(tmp_str)
         branch_a: Dict[str, Any] = {
@@ -729,16 +974,23 @@ def run_verification_gate(
         }
         if engine == "v3" and not skip_perf:
             branch_a["performance_fps"] = check_performance_and_fps(tmp_dir, engine=engine)
+        if engine == "v3":
+            branch_a["school_weight_audit"] = check_school_weight_audit(tmp_dir, glb_dir=v4c_dir, engine=engine)
     branch_a_passed = all(bool(v.get("passed")) for v in branch_a.values())
 
     if skip_branch_b:
         branch_b: Dict[str, Any] = {"skipped": True, "passed": True}
     else:
-        branch_b = run_branch_b_iqa(engine=engine)
+        branch_b = run_branch_b_iqa(
+            v4_clinical_dir=v4c_dir,
+            v4_studio_dir=v4s_dir,
+            engine=engine,
+        )
 
     overall_passed = bool(branch_a_passed and branch_b.get("passed", True))
     report = {
         "generated_at": datetime.now().isoformat(),
+        "release_target": "v4-final (Phases 1-3; Phase 4 deferred to additional.md)" if engine == "v3" else engine,
         "engine": engine,
         "overall_passed": overall_passed,
         "branch_a_passed": branch_a_passed,
@@ -751,15 +1003,21 @@ def run_verification_gate(
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Anatomica Dual 3D Verification Gate (Branches A + B)")
+    parser = argparse.ArgumentParser(description="Anatomica Dual 3D Verification Gate (v4 Phases 1-3 Branches A + B)")
     parser.add_argument("--engine", choices=["v2", "v3"], default="v3")
     parser.add_argument("--output", type=Path, default=None)
+    parser.add_argument("--v4-clinical-dir", type=Path, default=None)
+    parser.add_argument("--v4-studio-dir", type=Path, default=None)
     parser.add_argument("--skip-branch-b", action="store_true")
     parser.add_argument("--fast-monk", action="store_true", help="Skip 10-tone rendered Monk check in Branch A")
     parser.add_argument("--skip-perf", action="store_true", help="Skip Playwright FPS/latency benchmark in Branch A")
     args = parser.parse_args()
 
-    out_path = args.output or (BASE_DIR / "results" / "grids" / args.engine / "gate_report.json")
+    out_path = args.output or (
+        BASE_DIR / "results" / "v4_qa" / "gate_report_v4.json"
+        if args.engine == "v3"
+        else BASE_DIR / "results" / "grids" / args.engine / "gate_report.json"
+    )
 
     try:
         report = run_verification_gate(
@@ -768,6 +1026,8 @@ def main() -> None:
             fast_monk=args.fast_monk,
             engine=args.engine,
             skip_perf=args.skip_perf,
+            v4_clinical_dir=args.v4_clinical_dir,
+            v4_studio_dir=args.v4_studio_dir,
         )
     finally:
         try:
@@ -777,19 +1037,30 @@ def main() -> None:
         except Exception:
             pass
 
-    print(f"=== Anatomica Dual 3D Verification Gate (engine={args.engine}) ===")
+    print(f"=== Anatomica Dual 3D Verification Gate ({report['release_target']}) ===")
     for name, res in report["branch_a"].items():
         status = "PASS" if res.get("passed") else "FAIL"
-        print(f"  Branch A [{name:21s}]: {status} | { {k: v for k, v in res.items() if k != 'passed'} }")
+        summary_dict = {k: v for k, v in res.items() if k not in {"passed", "vendor_files", "per_tone"}}
+        print(f"  Branch A [{name:21s}]: {status} | {summary_dict}")
     bb = report["branch_b"]
     if bb.get("skipped"):
         print("  Branch B [topiq_nr-face      ]: SKIPPED")
     else:
-        v3_str = f" v3_mean={bb.get('v3', {}).get('mean')} (v3-v2={bb.get('v3_minus_v2_mean_delta')})" if bb.get("v3") else ""
+        v3_str = f" v3_grid={bb.get('v3', {}).get('mean')}" if bb.get("v3") else ""
+        v4c_str = (
+            f" v4_clin={bb.get('v4_clinical', {}).get('mean')} (vs v3_final={bb.get('v4_clinical_minus_v3_final_delta')})"
+            if bb.get("v4_clinical")
+            else ""
+        )
+        v4s_str = (
+            f" v4_stud={bb.get('v4_studio', {}).get('mean')} (vs v3_final={bb.get('v4_studio_minus_v3_final_delta')})"
+            if bb.get("v4_studio")
+            else ""
+        )
         print(
             f"  Branch B [{bb.get('metric', 'iqa'):21s}]: {'PASS' if bb.get('passed') else 'FAIL'} | "
-            f"paired={bb.get('paired_count')} v1_mean={bb.get('v1', {}).get('mean')} "
-            f"v2_mean={bb.get('v2', {}).get('mean')}{v3_str}"
+            f"paired={bb.get('paired_count')} v1={bb.get('v1', {}).get('mean')} "
+            f"v2={bb.get('v2', {}).get('mean')}{v3_str}{v4c_str}{v4s_str}"
         )
     print(f"Wrote gate report: {out_path}")
     if not report["overall_passed"]:

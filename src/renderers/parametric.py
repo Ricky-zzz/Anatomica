@@ -83,6 +83,7 @@ class ParametricRenderer(BaseRenderer):
         render_size: Optional[int] = None,
         engine: Optional[str] = None,
         sss_enabled: bool = True,
+        lighting_mode: str = "clinical",
     ):
         resolved_engine = (engine or settings.arm2_engine or "v3").strip().lower()
         if resolved_engine not in {"v2", "v3"}:
@@ -101,6 +102,7 @@ class ParametricRenderer(BaseRenderer):
         self.texture_size = texture_size
         self.offscreen_backend = offscreen_backend
         self.render_size = render_size
+        self.lighting_mode = lighting_mode
 
     def _resolve_ict_path(self) -> Optional[Path]:
         if ict_model_available(self.model_path):
@@ -239,6 +241,7 @@ class ParametricRenderer(BaseRenderer):
                 glb_path=glb_path,
                 backend=self.offscreen_backend,
                 size=self.render_size,
+                lighting_mode=self.lighting_mode,
             )
             offscreen_ms = (time.perf_counter() - t_off) * 1000.0
             elapsed_ms = (time.time() - start_time) * 1000.0

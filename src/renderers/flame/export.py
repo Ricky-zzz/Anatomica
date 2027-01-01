@@ -617,8 +617,9 @@ def render_scene_offscreen(
     glb_path: Optional[Path] = None,
     backend: Optional[str] = None,
     size: Optional[int] = None,
+    lighting_mode: str = "clinical",
 ) -> str:
-    """Frontal clinical render: Playwright + Three.js PBR with pyrender/CPU fallbacks.
+    """Frontal clinical/studio render: Playwright + Three.js PBR with pyrender/CPU fallbacks.
 
     Returns the backend identifier actually used:
     ``"playwright_three"``, ``"pyrender"``, or ``"cpu_smooth"``.
@@ -630,7 +631,12 @@ def render_scene_offscreen(
         try:
             from src.renderers.web_capture import capture_glb_png
 
-            capture_glb_png(Path(glb_path), Path(output_path), size=resolved_size)
+            capture_glb_png(
+                Path(glb_path),
+                Path(output_path),
+                size=resolved_size,
+                lighting_mode=lighting_mode,
+            )
             return "playwright_three"
         except Exception as exc:
             logger.warning(

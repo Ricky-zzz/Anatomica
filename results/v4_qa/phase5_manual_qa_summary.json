@@ -1,0 +1,45 @@
+{
+  "generated_at": "2027-01-02T01:32:41.178176",
+  "cases": [
+    {
+      "case": 1,
+      "title": "Case 1: Teen Girl (16y) \u2014 Teary Eyes & Runny Nose",
+      "glb_size_mb": 7.572,
+      "hair_style": null,
+      "beard_style": null,
+      "shader_errors": 0
+    },
+    {
+      "case": 2,
+      "title": "Case 2: Adult Male (30y) \u2014 Swept Hair + Full Beard + OPEN JAW",
+      "glb_size_mb": 16.032,
+      "hair_style": null,
+      "beard_style": null,
+      "shader_errors": 0
+    },
+    {
+      "case": 3,
+      "title": "Case 3: Elderly Male (68y) \u2014 Right CN VII Droop + Mild Jaundice + Stubble",
+      "glb_size_mb": 9.652,
+      "hair_style": null,
+      "beard_style": null,
+      "shader_errors": 0
+    },
+    {
+      "case": 4,
+      "title": "Case 4: Infant Girl (1y) \u2014 Flushing",
+      "glb_size_mb": 8.071,
+      "hair_style": null,
+      "beard_style": null,
+      "shader_errors": 0
+    },
+    {
+      "case": 5,
+      "title": "Case 5: Adult Female (26y) \u2014 Monk 9 Dark Skin + Curly Hair",
+      "glb_size_mb": 9.215,
+      "hair_style": null,
+      "beard_style": null,
+      "shader_errors": 0
+    }
+  ]
+}
