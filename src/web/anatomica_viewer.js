@@ -101,7 +101,8 @@ function inferMaterialTagFromName(name) {
   if (n === 'teeth') return 'teeth';
   if (n === 'gums_tongue') return 'mucosa';
   if (n === 'eyebrow_cards') return 'eyebrows';
-  if (n === 'hair_cards') return 'hair';
+  if (n === 'beard_cards' || n.startsWith('beard_')) return 'beard';
+  if (n === 'hair_cards' || n === 'hair_flyaway_cards' || n.startsWith('hair_')) return 'hair';
   return '';
 }
 
@@ -262,10 +263,15 @@ gAnatomicaSkinAux = vec2( 0.5, 0.25 );
   };
 }
 
-function applyHairAnisotropicSheenShader(mat) {
-  // Lightweight Kajiya-Kay-inspired dual-shifted hair sheen highlight for strand cards (WebGL2-safe)
-  mat.customProgramCacheKey = () => 'anatomica_hair_aniso_v1';
+function applyHairAnisotropicSheenShader(mat, { isBeard = false } = {}) {
+  // Seam-free UV-tangent Kajiya-Kay dual-lobe sheen + subtle edge rim scatter (WebGL2, HDR-safe)
+  mat.customProgramCacheKey = () => (isBeard ? 'anatomica_beard_aniso_v3' : 'anatomica_hair_aniso_v3');
   mat.onBeforeCompile = (shader) => {
+    const exp1 = isBeard ? '64.0' : '92.0';
+    const w1 = isBeard ? '0.022' : '0.048';
+    const exp2 = isBeard ? '24.0' : '30.0';
+    const w2 = isBeard ? '0.026' : '0.056';
+    const rimW = isBeard ? '0.032' : '0.075';
     const hairPars = /* glsl */ `
 float anatomicaStrandSpec( vec3 T, vec3 H, float expVal ) {
   float dotTH = dot( T, H );
@@ -282,16 +288,54 @@ float anatomicaStrandSpec( vec3 T, vec3 H, float expVal ) {
   {
     vec3 hairN = normalize( normal );
     vec3 hairV = normalize( vViewPosition );
-    vec3 hairT = normalize( cross( hairN, vec3( 1.0, 0.0, 0.0 ) ) + vec3( 0.0, 0.001, 0.0 ) );
+    // Consistent view-space vertical flow reference (prevents 180-deg flip across mirrored UV seams!)
+    vec3 upRef = normalize( ( viewMatrix * vec4( 0.0, 1.0, 0.0, 0.0 ) ).xyz );
+    vec3 refT = upRef - hairN * dot( upRef, hairN );
+    vec3 hairT = length( refT ) > 1e-4 ? normalize( refT ) : normalize( cross( hairN, vec3( 1.0, 0.0, 0.0 ) ) + vec3( 0.0, 0.001, 0.0 ) );
+    #ifdef USE_MAP
+      vec3 dPdx = dFdx( -vViewPosition );
+      vec3 dPdy = dFdy( -vViewPosition );
+      vec2 dUVdx = dFdx( vMapUv );
+      vec2 dUVdy = dFdy( vMapUv );
+      float uvDet = dUVdx.x * dUVdy.y - dUVdy.x * dUVdx.y;
+      if ( abs( uvDet ) > 1e-6 ) {
+        vec3 rawTv = ( dPdy * dUVdx.x - dPdx * dUVdy.x ) / uvDet;
+        vec3 projTv = rawTv - hairN * dot( rawTv, hairN );
+        float tvLen = length( projTv );
+        if ( tvLen > 1e-4 && tvLen < 1e4 ) {
+          projTv /= tvLen;
+          if ( dot( projTv, hairT ) < 0.0 ) projTv = -projTv;
+          hairT = normalize( mix( hairT, projTv, 0.72 ) );
+        }
+      }
+    #endif
+    float shiftJitter = 0.0;
+    #ifdef USE_ROUGHNESSMAP
+      shiftJitter = ( texture2D( roughnessMap, vRoughnessMapUv ).b - 0.5 ) * 0.14;
+    #endif
+    // Clamp HDR key light so dark espresso/black hair keeps a silky ribbon sheen (never washes silver!)
+    vec3 keyCol = min( directionalLights[ 0 ].color, vec3( 1.25 ) );
     vec3 hairL = normalize( directionalLights[ 0 ].direction );
     vec3 hairH = normalize( hairL + hairV );
-    vec3 t1 = normalize( hairT + hairN * 0.14 );
-    vec3 t2 = normalize( hairT - hairN * 0.18 );
-    float wrapNL = saturate( dot( hairN, hairL ) * 0.65 + 0.35 );
-    float spec1 = anatomicaStrandSpec( t1, hairH, 52.0 ) * 0.16;
-    float spec2 = anatomicaStrandSpec( t2, hairH, 22.0 ) * 0.09;
-    vec3 tint = mix( vec3( 1.0 ), diffuseColor.rgb * 2.2 + vec3( 0.12 ), 0.65 );
-    totalSpecular += ( spec1 * vec3( 1.0 ) + spec2 * tint ) * directionalLights[ 0 ].color * wrapNL;
+    vec3 t1 = normalize( hairT + hairN * ( 0.10 + shiftJitter ) );
+    vec3 t2 = normalize( hairT + hairN * ( -0.15 + shiftJitter * 1.1 ) );
+    float wrapNL = saturate( dot( hairN, hairL ) * 0.55 + 0.45 );
+    float hairLuma = dot( diffuseColor.rgb, vec3( 0.2126, 0.7152, 0.0722 ) );
+    float lumaScale = mix( 0.35, 1.0, saturate( hairLuma * 4.5 ) );
+    float spec1 = anatomicaStrandSpec( t1, hairH, ${exp1} ) * ${w1} * lumaScale;
+    float spec2 = anatomicaStrandSpec( t2, hairH, ${exp2} ) * ${w2} * mix( 0.45, 1.0, saturate( hairLuma * 3.5 ) );
+    vec3 primaryCol = mix( vec3( 1.0, 0.96, 0.92 ), diffuseColor.rgb * 2.8 + vec3( 0.08 ), 0.55 );
+    vec3 secondaryCol = diffuseColor.rgb * 2.4 + vec3( 0.03 );
+    vec3 kkSpec = ( spec1 * primaryCol + spec2 * secondaryCol ) * keyCol * wrapNL;
+    #if NUM_DIR_LIGHTS > 2
+      vec3 rimColHdr = min( directionalLights[ 2 ].color, vec3( 1.0 ) );
+      vec3 rimL = normalize( directionalLights[ 2 ].direction );
+      float fresnel = pow( 1.0 - saturate( abs( dot( hairN, hairV ) ) ), 3.4 );
+      float backScatter = smoothstep( 0.05, 0.60, dot( hairV, -rimL ) );
+      vec3 rimTint = diffuseColor.rgb * 2.1 + vec3( 0.04 );
+      kkSpec += rimTint * rimColHdr * ( fresnel * backScatter * ${rimW} * lumaScale );
+    #endif
+    outgoingLight += kkSpec;
   }
 #endif
 `;
@@ -611,30 +655,100 @@ function createMaterialForTag(tag, obj) {
       return mat;
     }
 
+    case 'beard':
     case 'hair': {
+      const isBeard = tag === 'beard';
       const isSoftBlend = Boolean(origMat.transparent);
-      const mat = new THREE.MeshPhysicalMaterial({
+      const sheenCol = isBeard ? new THREE.Color(0x5a4c42) : new THREE.Color(0x6b5c50);
+      if (isSoftBlend) {
+        // Single soft alpha-blend pass for already-transparent wispy newborn hair (infant_wispy)
+        const mat = new THREE.MeshPhysicalMaterial({
+          color: baseColor,
+          map: origMat.map || null,
+          normalMap: origMat.normalMap || null,
+          normalScale: new THREE.Vector2(0.55, 0.55),
+          roughnessMap: origMat.roughnessMap || null,
+          alphaTest: 0.01,
+          transparent: true,
+          depthWrite: false,
+          roughness: origMat.roughnessMap ? 1.0 : 0.58,
+          metalness: 0.0,
+          sheen: 0.12,
+          sheenRoughness: 0.64,
+          sheenColor: sheenCol,
+          envMapIntensity: 0.38,
+          side: THREE.DoubleSide,
+        });
+        applyHairAnisotropicSheenShader(mat, { isBeard });
+        obj.castShadow = false;
+        obj.receiveShadow = true;
+        obj.renderOrder = 2;
+        return mat;
+      }
+
+      // Dual-Pass Hair/Beard Rendering:
+      //  1. Core pass (depth-write alphaTest + alphaToCoverage; only hair casts shadow to prevent beard shadow acne!)
+      //  Beard uses higher coreAlphaTest=0.62 so short beards/goatees/edges render smoothly through soft alpha-blended wispMat!
+      const coreAlphaTest = isBeard ? 0.62 : 0.48;
+      const coreMat = new THREE.MeshPhysicalMaterial({
         color: baseColor,
         map: origMat.map || null,
         normalMap: origMat.normalMap || null,
-        normalScale: new THREE.Vector2(0.55, 0.55),
+        normalScale: new THREE.Vector2(isBeard ? 0.62 : 0.55, isBeard ? 0.62 : 0.55),
         roughnessMap: origMat.roughnessMap || null,
-        alphaTest: isSoftBlend ? 0.02 : (origMat.alphaTest > 0 ? origMat.alphaTest : 0.30),
-        transparent: isSoftBlend,
-        depthWrite: !isSoftBlend,
-        roughness: origMat.roughnessMap ? 1.0 : 0.58,
+        alphaTest: coreAlphaTest,
+        transparent: false,
+        depthWrite: true,
+        alphaToCoverage: true,
+        roughness: origMat.roughnessMap ? 1.0 : (isBeard ? 0.68 : 0.60),
         metalness: 0.0,
-        sheen: 0.14,
-        sheenRoughness: 0.62,
-        sheenColor: new THREE.Color(0x6b5c50),
-        envMapIntensity: 0.38,
+        specularIntensity: isBeard ? 0.28 : 0.42,
+        sheen: isBeard ? 0.04 : 0.05,
+        sheenRoughness: isBeard ? 0.78 : 0.70,
+        sheenColor: sheenCol,
+        envMapIntensity: isBeard ? 0.16 : 0.22,
         side: THREE.DoubleSide,
       });
-      applyHairAnisotropicSheenShader(mat);
-      obj.castShadow = false;
+      applyHairAnisotropicSheenShader(coreMat, { isBeard });
+      obj.castShadow = !isBeard;
       obj.receiveShadow = true;
-      if (isSoftBlend) obj.renderOrder = 2;
-      return mat;
+      obj.renderOrder = 1;
+      if (!isBeard) {
+        obj.customDepthMaterial = new THREE.MeshDepthMaterial({
+          depthPacking: THREE.RGBADepthPacking,
+          map: origMat.map || null,
+          alphaTest: coreAlphaTest,
+          side: THREE.DoubleSide,
+        });
+      }
+
+      //  2. Wispy soft-edge pass (cloned post-traverse sharing geometry & morphTargetInfluences!)
+      const wispMat = new THREE.MeshPhysicalMaterial({
+        color: baseColor,
+        map: origMat.map || null,
+        normalMap: origMat.normalMap || null,
+        normalScale: new THREE.Vector2(isBeard ? 0.58 : 0.50, isBeard ? 0.58 : 0.50),
+        roughnessMap: origMat.roughnessMap || null,
+        alphaTest: 0.01,
+        transparent: true,
+        depthWrite: false,
+        opacity: isBeard ? 0.86 : 0.88,
+        polygonOffset: true,
+        polygonOffsetFactor: -0.5,
+        polygonOffsetUnits: -0.5,
+        roughness: origMat.roughnessMap ? 1.0 : (isBeard ? 0.68 : 0.60),
+        metalness: 0.0,
+        specularIntensity: isBeard ? 0.28 : 0.42,
+        sheen: isBeard ? 0.04 : 0.05,
+        sheenRoughness: isBeard ? 0.78 : 0.70,
+        sheenColor: sheenCol,
+        envMapIntensity: isBeard ? 0.16 : 0.22,
+        side: THREE.DoubleSide,
+      });
+      applyHairAnisotropicSheenShader(wispMat, { isBeard });
+      wispMat.userData = { ...(origMat?.userData || {}), anatomica_material: `${tag}_wisps` };
+      obj.userData._anatomicaDualPassWisp = { mat: wispMat, isBeard, tag };
+      return coreMat;
     }
 
     case 'eyebrows': {
@@ -838,6 +952,7 @@ export function upgradeGltfMaterials(root) {
     morphBindings: [],
     skinUniforms: [],
   };
+  const pendingWispClones = [];
 
   root.traverse((obj) => {
     if (!obj.isMesh) return;
@@ -872,11 +987,36 @@ export function upgradeGltfMaterials(root) {
       if (oldMat && oldMat !== nextMat && typeof oldMat.dispose === 'function') {
         oldMat.dispose();
       }
+      const wispSpec = obj.userData._anatomicaDualPassWisp;
+      if (wispSpec && obj.parent) {
+        pendingWispClones.push({ obj, wispSpec });
+        delete obj.userData._anatomicaDualPassWisp;
+      }
     }
     const partName = obj.name || obj.parent?.name || `mesh_${summary.parts.length}`;
     summary.parts.push(partName);
     summary.materials[partName] = tag || 'legacy';
   });
+
+  // Attach wispy soft-edge clones AFTER traverse (never mutate parent children during traversal!)
+  for (const { obj, wispSpec } of pendingWispClones) {
+    const wispClone = new THREE.Mesh(obj.geometry, wispSpec.mat);
+    wispClone.name = `${obj.name || wispSpec.tag}_wisps`;
+    wispClone.position.copy(obj.position);
+    wispClone.quaternion.copy(obj.quaternion);
+    wispClone.scale.copy(obj.scale);
+    wispClone.visible = obj.visible;
+    wispClone.castShadow = false;
+    wispClone.receiveShadow = true;
+    wispClone.renderOrder = 3;
+    if (obj.morphTargetDictionary && obj.morphTargetInfluences) {
+      wispClone.morphTargetDictionary = obj.morphTargetDictionary;
+      wispClone.morphTargetInfluences = obj.morphTargetInfluences;
+    }
+    obj.parent.add(wispClone);
+    summary.parts.push(wispClone.name);
+    summary.materials[wispClone.name] = `${wispSpec.tag}_wisps`;
+  }
 
   summary.morphTargets = Array.from(summary.morphTargets);
   return summary;
@@ -890,6 +1030,7 @@ export function disposeObject3DResources(root) {
 
   root.traverse((obj) => {
     if (obj.geometry) geometries.add(obj.geometry);
+    if (obj.customDepthMaterial) materials.add(obj.customDepthMaterial);
     const mats = Array.isArray(obj.material) ? obj.material : obj.material ? [obj.material] : [];
     for (const m of mats) {
       materials.add(m);

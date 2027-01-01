@@ -72,12 +72,22 @@ _HAIR_COLOR_PATTERNS: Tuple[Tuple[str, re.Pattern[str]], ...] = (
 )
 
 _HAIR_STYLE_PATTERNS: Tuple[Tuple[str, re.Pattern[str]], ...] = (
+    ("wavy_layered", re.compile(r"\b(wavy[- ]layered|wavy hair|layered hair|soft waves)\b", re.IGNORECASE)),
+    ("swept_medium", re.compile(r"\b(swept[- ]back|swept[- ]medium|side[- ]parted|medium swept|quiff|textured medium)\b", re.IGNORECASE)),
     ("ponytail", re.compile(r"\b(ponytail|tied[- ]back|hair tied|bun)\b", re.IGNORECASE)),
     ("bob", re.compile(r"\b(bob|shoulder[- ]length|medium hair)\b", re.IGNORECASE)),
     ("curly", re.compile(r"\b(afro|curly|coily|kinky|textured hair)\b", re.IGNORECASE)),
     ("receding", re.compile(r"\b(receding|balding|thinning hair)\b", re.IGNORECASE)),
     ("long", re.compile(r"\b(long hair|long straight|flowing hair)\b", re.IGNORECASE)),
     ("short", re.compile(r"\b(short hair|cropped|buzz)\b", re.IGNORECASE)),
+)
+
+_BEARD_STYLE_PATTERNS: Tuple[Tuple[str, re.Pattern[str]], ...] = (
+    ("none", re.compile(r"\b(clean[- ]shaven|no beard|no facial hair|without beard)\b", re.IGNORECASE)),
+    ("goatee", re.compile(r"\b(goatee|van dyke)\b", re.IGNORECASE)),
+    ("stubble", re.compile(r"\b(stubble|unshaven|five[- ]o['’]?clock shadow|scruff(?:y)?)\b", re.IGNORECASE)),
+    ("short", re.compile(r"\b(short beard|trimmed beard|neat beard|light beard|boxed beard)\b", re.IGNORECASE)),
+    ("full", re.compile(r"\b(full beard|thick beard|heavy beard|long beard|bushy beard|bearded|beard|mustache|moustache|facial hair)\b", re.IGNORECASE)),
 )
 
 _TEX_CACHE: Dict[Tuple, Image.Image] = {}
@@ -88,7 +98,11 @@ def clear_eye_oral_cache() -> None:
 
 
 def infer_eye_color(schema: TraitSchema) -> str:
-    """Resolve natural iris palette key from prompt text or demographic default."""
+    """Resolve natural iris palette key from prompt text, `parametric_overrides`, or demographic default."""
+    ov = schema.parametric_overrides or {}
+    ov_eye = ov.get("eye_color")
+    if isinstance(ov_eye, str) and ov_eye in EYE_COLOR_PALETTES:
+        return ov_eye
     raw = str(schema.raw_input or "")
     for key, pat in _EYE_PATTERNS:
         if pat.search(raw):
@@ -105,9 +119,12 @@ def infer_hair_appearance(
     *,
     style_override: Optional[str] = None,
     color_override: Optional[str] = None,
+    beard_style_override: Optional[str] = None,
+    beard_color_override: Optional[str] = None,
 ) -> Dict[str, object]:
-    """Infer cohesive `(hair_style, hairline_style, hair_color_rgb, brow_variant, brow_color_rgb, lash_color_rgb)`."""
+    """Infer cohesive hair, beard, brow & lash appearance respecting `parametric_overrides`."""
     eff_age = resolve_ict_age_years(schema) if age_years is None else float(age_years)
+    ov = schema.parametric_overrides or {}
     raw = str(schema.raw_input or "")
     eth = infer_ethnicity_from_schema(schema)
     is_female = schema.sex == Sex.FEMALE
@@ -116,9 +133,10 @@ def infer_hair_appearance(
     is_geriatric = schema.age == AgeGroup.GERIATRIC or eff_age >= 65.0
     is_middle = 45.0 <= eff_age < 65.0 and not is_geriatric
 
-    # Style
-    if style_override is not None:
-        hair_style = style_override
+    # Style (explicit arg > parametric_overrides > prompt regex > v4 portrait defaults)
+    ov_style = style_override if style_override is not None else ov.get("hair_style")
+    if isinstance(ov_style, str) and ov_style:
+        hair_style = ov_style
     else:
         matched_style = None
         for st_key, pat in _HAIR_STYLE_PATTERNS:
@@ -132,10 +150,12 @@ def infer_hair_appearance(
         elif eth == "african" and not is_geriatric:
             hair_style = "curly"
         elif is_female:
-            is_teen = schema.age == AgeGroup.ADOLESCENT or (12.0 <= eff_age < 20.0)
-            hair_style = "long" if is_teen else "ponytail"
+            if eff_age < 40.0:
+                hair_style = "wavy_layered"
+            else:
+                hair_style = "ponytail"
         else:
-            hair_style = "receding" if is_geriatric else "short"
+            hair_style = "receding" if is_geriatric else ("swept_medium" if eff_age >= 12.0 else "short")
 
     if hair_style == "receding":
         hairline_style = "receding"
@@ -146,9 +166,10 @@ def infer_hair_appearance(
     else:
         hairline_style = "full"
 
-    # Color
-    if color_override is not None and color_override in HAIR_COLOR_PALETTES:
-        color_key = color_override
+    # Color (explicit arg > parametric_overrides > prompt regex > demographic default)
+    ov_col = color_override if color_override is not None else ov.get("hair_color")
+    if isinstance(ov_col, str) and ov_col in HAIR_COLOR_PALETTES:
+        color_key = ov_col
     else:
         matched_col = None
         for c_key, pat in _HAIR_COLOR_PATTERNS:
@@ -172,8 +193,30 @@ def infer_hair_appearance(
 
     hair_rgb = HAIR_COLOR_PALETTES[color_key]
 
-    # Eyebrow variant & color (slightly cooler/darker than scalp hair on light hair, softened on elderly/infant)
-    if is_infant or is_child:
+    # Beard / facial hair (explicit arg > parametric_overrides > prompt regex; default "none")
+    ov_beard = beard_style_override if beard_style_override is not None else ov.get("beard_style")
+    if isinstance(ov_beard, str) and ov_beard in ("none", "stubble", "short", "goatee", "full"):
+        beard_style = ov_beard
+    else:
+        beard_style = "none"
+        if not is_infant and not is_child:
+            for bd_key, pat in _BEARD_STYLE_PATTERNS:
+                if pat.search(raw):
+                    beard_style = bd_key
+                    break
+
+    ov_beard_col = beard_color_override if beard_color_override is not None else ov.get("beard_color")
+    if isinstance(ov_beard_col, str) and ov_beard_col in HAIR_COLOR_PALETTES:
+        beard_color_key = ov_beard_col
+    else:
+        beard_color_key = color_key
+    beard_rgb = HAIR_COLOR_PALETTES[beard_color_key]
+
+    # Eyebrow variant & color (honors parametric_overrides.eyebrow_variant)
+    ov_brow = ov.get("eyebrow_variant")
+    if isinstance(ov_brow, str) and ov_brow in ("female", "male", "child", "elderly"):
+        brow_variant = ov_brow
+    elif is_infant or is_child:
         brow_variant = "child"
     elif is_geriatric:
         brow_variant = "elderly"
@@ -208,6 +251,9 @@ def infer_hair_appearance(
         "hairline_style": hairline_style,
         "hair_color_key": color_key,
         "hair_color_rgb": hair_rgb,
+        "beard_style": beard_style,
+        "beard_color_key": beard_color_key,
+        "beard_color_rgb": beard_rgb,
         "brow_variant": brow_variant,
         "brow_color_rgb": brow_rgb,
         "brow_shadow_strength": brow_shadow_strength,

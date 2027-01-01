@@ -46,7 +46,7 @@ from src.schema.trait_schema import TraitSchema
 
 ICT_SKIN_ASSETS_DIR = BASE_DIR / "assets" / "ict" / "skin"
 ICT_SKIN_CACHE_ROOT = settings.results_dir / "cache" / "ict_textures"
-ICT_COMPOSITOR_VERSION = "v3.3"
+ICT_COMPOSITOR_VERSION = "v4.2"
 
 ICT_FACE_MASK_KEYS: Tuple[str, ...] = (
     "skin_valid",
@@ -285,8 +285,11 @@ def _compute_cache_key(
     face_res: int,
     bh_res: int,
     *,
+    hair_style: Optional[str] = None,
     hair_color_rgb: Optional[Tuple[int, int, int]] = None,
     hairline_style: str = "none",
+    beard_style: str = "none",
+    beard_color_rgb: Optional[Tuple[int, int, int]] = None,
     brow_variant: Optional[str] = None,
     brow_color_rgb: Optional[Tuple[int, int, int]] = None,
     brow_shadow_strength: float = 0.0,
@@ -305,10 +308,16 @@ def _compute_cache_key(
         "skin_tone_shift": round(float(skin_tone_shift), 4),
         "geriatric": round(float(eff_geriatric), 4),
     }
-    # Only include Phase 4 grooming keys when active so Phase 3 cache keys remain byte-identical
+    # Only include Phase 4 grooming keys when active so cache keys stay tight
     if hairline_style != "none" and hair_color_rgb is not None:
         payload["hl_style"] = str(hairline_style)
         payload["hl_rgb"] = [int(c) for c in hair_color_rgb]
+    if hair_style and hair_style != "none":
+        payload["h_ao"] = str(hair_style)
+    if beard_style and beard_style != "none":
+        payload["bd_style"] = str(beard_style)
+        if beard_color_rgb is not None:
+            payload["bd_rgb"] = [int(c) for c in beard_color_rgb]
     if brow_variant is not None and brow_shadow_strength > 1e-4 and brow_color_rgb is not None:
         payload["br_var"] = str(brow_variant)
         payload["br_str"] = round(float(brow_shadow_strength), 3)
@@ -518,8 +527,11 @@ def compose_ict_skin_pbr(
     use_cache: bool = True,
     skin_dir: Path = ICT_SKIN_ASSETS_DIR,
     cache_dir: Path = ICT_SKIN_CACHE_ROOT,
+    hair_style: Optional[str] = None,
     hair_color_rgb: Optional[Tuple[int, int, int]] = None,
     hairline_style: str = "none",
+    beard_style: str = "none",
+    beard_color_rgb: Optional[Tuple[int, int, int]] = None,
     brow_variant: Optional[str] = None,
     brow_color_rgb: Optional[Tuple[int, int, int]] = None,
     brow_shadow_strength: float = 0.0,
@@ -543,8 +555,11 @@ def compose_ict_skin_pbr(
         skin_tone_shift,
         fres,
         bhres,
+        hair_style=hair_style,
         hair_color_rgb=hair_color_rgb,
         hairline_style=hairline_style,
+        beard_style=beard_style,
+        beard_color_rgb=beard_color_rgb,
         brow_variant=brow_variant,
         brow_color_rgb=brow_color_rgb,
         brow_shadow_strength=brow_shadow_strength,
@@ -1045,6 +1060,48 @@ def compose_ict_skin_pbr(
             sc_w = np.clip(sc_m * sc_gain, 0.0, 0.84)[..., None]
             bh_albedo = bh_albedo * (1.0 - sc_w) + hl_col[None, None, :] * sc_w
             bh_rough = np.clip(bh_rough + sc_m * 0.12, 0.34, 0.95)
+
+    # 7b. Plan 3 (v4) Phase 2 per-style forehead/temple hair AO shadow (strictly zero on cheek_ref)
+    if hair_style and hair_style != "none":
+        hao_path = masks_dir / f"hair_ao_{hair_style}.png"
+        if hao_path.exists():
+            hao_m = _load_gray(hao_path, fres) * cheek_guard * fm["skin_valid"]
+            ao_gain = 0.09 if hair_style == "infant_wispy" else 0.20
+            ao_w = np.clip(hao_m * ao_gain, 0.0, 0.26)[..., None]
+            # Warm brownish-neutral forehead shadow tint matching natural skin AO bounce
+            ao_tint = face_albedo * np.array([0.36, 0.26, 0.22], dtype=np.float32)[None, None, :]
+            face_albedo = face_albedo * (1.0 - ao_w) + ao_tint * ao_w
+            ao_face_eff = np.clip(ao_face_eff * (1.0 - hao_m * (0.08 if hair_style == "infant_wispy" else 0.16)), 0.22, 1.0)
+
+    # 7c. Plan 3 (v4) Phase 2 facial hair stubble/follicle underlay (strictly zero on cheek_ref & lips)
+    if beard_style and beard_style != "none":
+        stub_map = {
+            "stubble": ("stubble_light.png", 0.38, 0.08),
+            "short": ("stubble_full.png", 0.42, 0.09),
+            "goatee": ("stubble_goatee.png", 0.44, 0.09),
+            "full": ("stubble_full.png", 0.56, 0.11),
+        }
+        entry = stub_map.get(str(beard_style))
+        if entry is not None:
+            stub_fn, stub_gain, rough_add = entry
+            stub_path = masks_dir / stub_fn
+            if stub_path.exists():
+                lip_guard = 1.0 - np.clip(fm["lips"], 0.0, 1.0)
+                st_m = _load_gray(stub_path, fres) * cheek_guard * lip_guard * fm["skin_valid"]
+                bd_rgb = np.asarray(
+                    beard_color_rgb if beard_color_rgb is not None else (hair_color_rgb if hair_color_rgb is not None else (36, 28, 24)),
+                    dtype=np.float32,
+                ) / 255.0
+                bd_luma = float(0.299 * bd_rgb[0] + 0.587 * bd_rgb[1] + 0.114 * bd_rgb[2])
+                if bd_luma > 0.42:
+                    bd_rgb = bd_rgb * 0.68
+                st_w = np.clip(st_m * stub_gain, 0.0, 0.72)[..., None]
+                face_albedo = face_albedo * (1.0 - st_w) + bd_rgb[None, None, :] * st_w
+                face_rough = np.clip(face_rough + st_m * rough_add, 0.34, 0.96)
+                ao_face_eff = np.clip(ao_face_eff * (1.0 - st_m * 0.14), 0.22, 1.0)
+                # Subtle 2K follicle micro-normal relief so stubble catches light across individual hairs
+                fol_n = _height_field_to_normal(st_m, strength=1.5)
+                face_n = _blend_normals_whiteout(face_n, fol_n, weight=0.35)
 
     # Pack metallicRoughness = (R=ao, G=roughness, B=0) and ao_sss = (R=ao, G=curvature, B=thickness)
     ao_face_u8 = np.clip(np.round(ao_face_eff * 255.0), 0, 255).astype(np.uint8)

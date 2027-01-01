@@ -74,6 +74,22 @@ ICT_HAIR_STYLES: Tuple[str, ...] = (
     "curly",
     "receding",
     "infant_wispy",
+    "wavy_layered",
+    "swept_medium",
+)
+
+ICT_BEARD_STYLES: Tuple[str, ...] = (
+    "none",
+    "stubble",
+    "short",
+    "goatee",
+    "full",
+)
+
+ICT_BEARD_MESH_STYLES: Tuple[str, ...] = (
+    "short",
+    "goatee",
+    "full",
 )
 
 ICT_EYEBROW_VARIANTS: Tuple[str, ...] = (
@@ -93,8 +109,12 @@ def clear_ict_attachments_cache() -> None:
 
 
 def ict_attachments_available(att_dir: Path = ICT_ATTACHMENTS_DIR) -> bool:
-    """Return True when all 7 smoothed hair styles & 4 fitted eyebrow packs exist."""
-    needed = [f"hair_{s}.npz" for s in ICT_HAIR_STYLES] + [f"eyebrow_{b}.npz" for b in ICT_EYEBROW_VARIANTS]
+    """Return True when all 9 hair styles, 4 fitted eyebrow packs & 3 beard meshes exist."""
+    needed = (
+        [f"hair_{s}.npz" for s in ICT_HAIR_STYLES]
+        + [f"eyebrow_{b}.npz" for b in ICT_EYEBROW_VARIANTS]
+        + [f"beard_{bd}.npz" for bd in ICT_BEARD_MESH_STYLES]
+    )
     return all((att_dir / fn).exists() and (att_dir / fn).stat().st_size > 0 for fn in needed)
 
 
@@ -114,6 +134,7 @@ class ICTSurfaceAttachment:
     normal_tex: Optional[str] = None
     roughness_tex: Optional[str] = None
     is_wispy: bool = False
+    wisp_layer: Optional["ICTSurfaceAttachment"] = None
 
     def evaluate(self, verts_cm: np.ndarray) -> np.ndarray:
         """Evaluate attachment vertex positions in physical cm on any deformed ICT mesh."""
@@ -157,6 +178,25 @@ def load_ict_attachment(name: str, att_dir: Path = ICT_ATTACHMENTS_DIR) -> ICTSu
         norm = str(d["normal_tex"].item()) if "normal_tex" in d.files else ""
         rough = str(d["roughness_tex"].item()) if "roughness_tex" in d.files else ""
         wispy = bool(d["is_wispy"].item()) if "is_wispy" in d.files else False
+        wisp_layer: Optional[ICTSurfaceAttachment] = None
+        if "wisp_tri_verts" in d.files and len(d["wisp_tri_verts"]) > 0:
+            w_diff = str(d["wisp_diffuse_tex"].item()) if "wisp_diffuse_tex" in d.files else ""
+            w_norm = str(d["wisp_normal_tex"].item()) if "wisp_normal_tex" in d.files else ""
+            w_rough = str(d["wisp_roughness_tex"].item()) if "wisp_roughness_tex" in d.files else ""
+            wisp_layer = ICTSurfaceAttachment(
+                name=f"{str(d['name'].item())}_wisps",
+                part_type=str(d["part_type"].item()),
+                tri_verts=np.asarray(d["wisp_tri_verts"], dtype=np.int32),
+                bary=np.asarray(d["wisp_bary"], dtype=np.float32),
+                local_offset=np.asarray(d["wisp_local_offset"], dtype=np.float32),
+                ref_edge_len=np.asarray(d["wisp_ref_edge_len"], dtype=np.float32),
+                faces=np.asarray(d["wisp_faces"], dtype=np.int32),
+                uv=np.asarray(d["wisp_uv"], dtype=np.float32) if "wisp_uv" in d.files else None,
+                diffuse_tex=w_diff or None,
+                normal_tex=w_norm or None,
+                roughness_tex=w_rough or None,
+                is_wispy=False,
+            )
         att = ICTSurfaceAttachment(
             name=str(d["name"].item()),
             part_type=str(d["part_type"].item()),
@@ -170,6 +210,7 @@ def load_ict_attachment(name: str, att_dir: Path = ICT_ATTACHMENTS_DIR) -> ICTSu
             normal_tex=norm or None,
             roughness_tex=rough or None,
             is_wispy=wispy,
+            wisp_layer=wisp_layer,
         )
     _ATT_CACHE[key] = att
     return att
@@ -185,6 +226,38 @@ def _compute_smooth_normals(verts: np.ndarray, faces: np.ndarray) -> np.ndarray:
     return np.where(norms > 1e-8, vn / np.maximum(norms, 1e-8), np.array([0.0, 0.0, 1.0], dtype=np.float32)).astype(np.float32)
 
 
+def _compute_groom_blended_normals(
+    groom_pos_cm: np.ndarray,
+    groom_faces: np.ndarray,
+    model: ICTModel,
+    skin_verts_cm: np.ndarray,
+    skin_normals: np.ndarray,
+    *,
+    skin_blend: float = 0.55,
+) -> np.ndarray:
+    """Blend local ribbon normals toward nearest ICT outer skin normal for cohesive volume shading.
+
+    Eliminates flat polygonal crown highlights (e.g. swept_medium) and harsh card seams on beards.
+    """
+    local_n = _compute_smooth_normals(groom_pos_cm, groom_faces)
+    f_orig = model.submeshes["M_Face"].orig_v
+    bh_sub = model.submeshes["M_BackHead"]
+    bh_outer = bh_sub.orig_v[bh_sub.comp_id == 0]
+    skin_ids = np.unique(np.concatenate([f_orig, bh_outer]))
+    skin_pts = skin_verts_cm[skin_ids]
+    skin_n = skin_normals[skin_ids]
+    tree = cKDTree(skin_pts)
+    _, nn = tree.query(groom_pos_cm, k=1)
+    ref_n = skin_n[nn]
+    # Keep ribbon normal hemisphere consistent with scalp/face normal so DoubleSide cards shade smoothly
+    flip = np.sum(local_n * ref_n, axis=1, keepdims=True) < 0.0
+    local_aligned = np.where(flip, -local_n, local_n)
+    w = float(np.clip(skin_blend, 0.0, 1.0))
+    blended = (1.0 - w) * local_aligned + w * ref_n
+    norms = np.linalg.norm(blended, axis=1, keepdims=True)
+    return np.where(norms > 1e-8, blended / np.maximum(norms, 1e-8), ref_n).astype(np.float32)
+
+
 def _apply_hair_clearance_cm(
     hair_verts_cm: np.ndarray,
     model: ICTModel,
@@ -192,13 +265,13 @@ def _apply_hair_clearance_cm(
     skin_normals: np.ndarray,
     *,
     min_clearance_cm: float = 0.22,
+    max_forehead_clearance_cm: Optional[float] = None,
 ) -> np.ndarray:
-    """Fast vectorized runtime clearance pass preventing scalp/forehead skin poking through hair."""
+    """Vectorized runtime clearance + optional forehead/temple overhang clamp."""
     f_orig = model.submeshes["M_Face"].orig_v
     bh_sub = model.submeshes["M_BackHead"]
     bh_outer = bh_sub.orig_v[bh_sub.comp_id == 0]
     skin_ids = np.unique(np.concatenate([f_orig, bh_outer]))
-    # Restrict to head/neck outer vertices
     skin_pts = skin_verts_cm[skin_ids]
     skin_n = skin_normals[skin_ids]
     tree = cKDTree(skin_pts)
@@ -206,6 +279,35 @@ def _apply_hair_clearance_cm(
 
     out = hair_verts_cm.copy()
     head_c = np.array([0.0, 5.2, 0.8], dtype=np.float32)
+
+    # 1. Optional forehead/temple overhang clamp (prevents floating visor hover on any demographic)
+    if max_forehead_clearance_cm is not None:
+        max_fh = float(max_forehead_clearance_cm)
+        q_all = skin_pts[nn]
+        n_all = skin_n[nn]
+        rel_all = out - q_all
+        sd_all = np.sum(rel_all * n_all, axis=1)
+        fh_mask = (
+            (dists < 4.5)
+            & (q_all[:, 2] > 4.6)
+            & (q_all[:, 1] > 6.2)
+            & (sd_all > max_fh)
+        )
+        if np.any(fh_mask):
+            idx_h = np.nonzero(fh_mask)[0]
+            sd_h = sd_all[idx_h]
+            lo = max(float(min_clearance_cm), 0.12)
+            span = max(max_fh - lo, 0.12)
+            sd_new = lo + span * np.tanh((sd_h - lo) / (span * 1.35))
+            rel_h = rel_all[idx_h]
+            rel_h_unit = rel_h / np.maximum(np.linalg.norm(rel_h, axis=1, keepdims=True), 1e-6)
+            pull_dir = 0.65 * n_all[idx_h] + 0.35 * rel_h_unit
+            pull_dir /= np.maximum(np.linalg.norm(pull_dir, axis=1, keepdims=True), 1e-6)
+            out[idx_h] = out[idx_h] - pull_dir * (sd_h - sd_new)[:, None]
+            # Refresh closest point stats before outward anti-clipping push
+            dists, nn = tree.query(out, k=1)
+
+    # 2. Outward anti-clipping push so skin never pokes through hair
     close_mask = dists < 1.65
     if np.any(close_mask):
         idx_c = np.nonzero(close_mask)[0]
@@ -223,6 +325,35 @@ def _apply_hair_clearance_cm(
             push = 0.65 * n_p + 0.35 * rad
             push /= np.maximum(np.linalg.norm(push, axis=1, keepdims=True), 1e-6)
             out[ip] = p_p + push * (float(min_clearance_cm) - signed_d[pen])[:, None]
+    return out
+
+
+def _apply_beard_clearance_cm(
+    beard_verts_cm: np.ndarray,
+    model: ICTModel,
+    skin_verts_cm: np.ndarray,
+    skin_normals: np.ndarray,
+    *,
+    min_clearance_cm: float = 0.06,
+) -> np.ndarray:
+    """Ensure facial hair cards stay strictly outside deformed M_Face skin."""
+    f_orig = model.submeshes["M_Face"].orig_v
+    skin_pts = skin_verts_cm[f_orig]
+    skin_n = skin_normals[f_orig]
+    tree = cKDTree(skin_pts)
+    dists, nn = tree.query(beard_verts_cm, k=1)
+    out = beard_verts_cm.copy()
+    close_mask = dists < 1.2
+    if np.any(close_mask):
+        idx_c = np.nonzero(close_mask)[0]
+        p = out[idx_c]
+        q = skin_pts[nn[idx_c]]
+        n = skin_n[nn[idx_c]]
+        signed_d = np.sum((p - q) * n, axis=1)
+        pen = signed_d < float(min_clearance_cm)
+        if np.any(pen):
+            ip = idx_c[pen]
+            out[ip] = p[pen] + n[pen] * (float(min_clearance_cm) - signed_d[pen])[:, None]
     return out
 
 
@@ -248,7 +379,10 @@ def _load_tinted_hair_maps(
                     arr = np.asarray(im.convert("RGBA"), dtype=np.float32)
                 # Normalized luminance sits near 0.56 -> preserve strand contrast & depth
                 luma = (0.299 * arr[..., 0] + 0.587 * arr[..., 1] + 0.114 * arr[..., 2]) / 255.0
-                gain = np.clip(luma / 0.54, 0.32, 1.58)
+                if att.part_type == "beard":
+                    gain = np.clip(luma / 0.48, 0.35, 1.85)
+                else:
+                    gain = np.clip(luma / 0.54, 0.32, 1.58)
                 out = arr.copy()
                 for ch in range(3):
                     out[..., ch] = np.clip(gain * float(rgb_key[ch]), 0.0, 255.0)
@@ -275,10 +409,15 @@ def _load_tinted_hair_maps(
             rp = tex_dir / att.roughness_tex
             if rp.exists():
                 with Image.open(rp) as im:
-                    r_arr = np.asarray(im.convert("L"), dtype=np.uint8)
-                ao_arr = np.full_like(r_arr, 255)
-                b_arr = np.zeros_like(r_arr)
-                mr_im = Image.fromarray(np.stack([ao_arr, r_arr, b_arr], axis=-1), mode="RGB")
+                    if im.mode in ("RGB", "RGBA"):
+                        # Preserve v4 3-channel packing: R=strand_var, G=roughness, B=Kajiya-Kay shift jitter
+                        mr_im = im.convert("RGB")
+                        mr_im.load()
+                    else:
+                        r_arr = np.asarray(im.convert("L"), dtype=np.uint8)
+                        ao_arr = np.full_like(r_arr, 255)
+                        b_arr = np.full_like(r_arr, 128)
+                        mr_im = Image.fromarray(np.stack([ao_arr, r_arr, b_arr], axis=-1), mode="RGB")
                 _TEX_CACHE[rk] = mr_im
 
     return diff_im, norm_im, mr_im
@@ -545,6 +684,8 @@ def export_ict_character_preview_glb(
     age_years: Optional[float] = None,
     hair_style: Optional[str] = None,
     hair_color: Optional[str] = None,
+    beard_style: Optional[str] = None,
+    beard_color: Optional[str] = None,
     eye_color: Optional[str] = None,
     include_shirt: bool = True,
     include_morphs: bool = True,
@@ -585,6 +726,8 @@ def export_ict_character_preview_glb(
         use_skin_cache=bool(use_skin_cache),
         hair_style=hair_style,
         hair_color=hair_color,
+        beard_style=beard_style,
+        beard_color=beard_color,
         eye_color=eye_color,
         include_shirt=bool(include_shirt),
     )
@@ -604,6 +747,8 @@ def export_ict_character_preview_glb(
         "glb_path": str(out_glb_path),
         "hair_style": str(char.get("hair_style", "none")),
         "hair_color": str(char.get("hair_color", "dark_espresso")),
+        "beard_style": str(char.get("beard_style", "none")),
+        "beard_color": str(char.get("beard_color", "dark_espresso")),
         "eyebrow_variant": str(char.get("eyebrow_variant", "female")),
         "eye_color": str(char.get("eye_color", "dark_brown")),
         "texture_de00": float(meta.get("texture_de00", 0.0)),

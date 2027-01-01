@@ -176,7 +176,7 @@ def test_fitted_shirt_bust_clearance_and_glb_roundtrip_fps(tmp_path: Path):
         include_shirt=True,
         include_morphs=True,
     )
-    assert info["hair_style"] == "long"
+    assert info["hair_style"] == "wavy_layered"
     assert info["eyebrow_variant"] == "female"
 
     gltf = pygltflib.GLTF2().load(str(glb_path))

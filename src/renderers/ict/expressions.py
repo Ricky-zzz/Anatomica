@@ -229,6 +229,8 @@ def compute_ict_scene_morph_targets(
     cornea_orig_by_node: Optional[Mapping[str, np.ndarray]] = None,
     lacrimal_orig_by_node: Optional[Mapping[str, np.ndarray]] = None,
     eyebrow_attachment: Optional[Any] = None,
+    beard_attachment: Optional[Any] = None,
+    verts_cm: Optional[np.ndarray] = None,
     clinical_bindings_by_node: Optional[Mapping[str, Tuple[np.ndarray, np.ndarray]]] = None,
     include_oral_cavity: bool = True,
     target_order: Sequence[str] = ICT_MORPH_TARGET_NAMES,
@@ -304,6 +306,24 @@ def compute_ict_scene_morph_targets(
                     brow_targets[t_name] = bd
         if brow_targets:
             morphs_by_node["eyebrow_cards"] = brow_targets
+
+    # 5b. Fitted domain-split facial hair / beard cards (track jaw_open, smile_left/right, severity)
+    if beard_attachment is not None:
+        beard_targets: Dict[str, np.ndarray] = {}
+        base_beard_cm = (
+            beard_attachment.evaluate(verts_cm) if verts_cm is not None else None
+        )
+        for t_name in ordered_names:
+            d_cm = canonical_morphs_cm[t_name]
+            if base_beard_cm is not None and verts_cm is not None:
+                bd_cm = beard_attachment.evaluate(verts_cm + d_cm) - base_beard_cm
+            else:
+                bd_cm = beard_attachment.project_delta(d_cm)
+            bd_vw = model.delta_to_viewer_space(bd_cm)
+            if float(np.max(np.abs(bd_vw))) > nonzero_eps:
+                beard_targets[t_name] = bd_vw
+        if beard_targets:
+            morphs_by_node["beard_cards"] = beard_targets
 
     # 6. Skin-conforming wet secretion films & glossy bleeding laceration meshes
     if clinical_bindings_by_node:

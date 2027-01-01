@@ -28,7 +28,10 @@ from src.renderers.flame.export import export_glb_with_extras
 from src.renderers.flame.model import MONK_PALETTE
 from src.renderers.flame.skin_pbr import lab_to_srgb, srgb_to_lab
 from src.renderers.ict.attachments import (
+    ICT_BEARD_MESH_STYLES,
+    _apply_beard_clearance_cm,
     _apply_hair_clearance_cm,
+    _compute_groom_blended_normals,
     _compute_smooth_normals,
     _load_tinted_hair_maps,
     build_ict_shirt_bust,
@@ -113,6 +116,8 @@ def build_ict_scene(
     use_skin_cache: bool = True,
     hair_style: Optional[str] = None,
     hair_color: Optional[str] = None,
+    beard_style: Optional[str] = None,
+    beard_color: Optional[str] = None,
     eye_color: Optional[str] = None,
     include_shirt: bool = True,
 ) -> Tuple[trimesh.Scene, Dict[str, Any]]:
@@ -162,10 +167,15 @@ def build_ict_scene(
         eff_age,
         style_override=hair_style,
         color_override=hair_color,
+        beard_style_override=beard_style,
+        beard_color_override=beard_color,
     )
     eff_hair_style = str(groom["hair_style"])
     eff_hairline_style = str(groom["hairline_style"])
     eff_hair_rgb: Tuple[int, int, int] = groom["hair_color_rgb"]  # type: ignore[assignment]
+    eff_beard_style = str(groom["beard_style"])
+    eff_beard_color_key = str(groom["beard_color_key"])
+    eff_beard_rgb: Tuple[int, int, int] = groom["beard_color_rgb"]  # type: ignore[assignment]
     eff_brow_var = str(groom["brow_variant"])
     eff_brow_rgb: Tuple[int, int, int] = groom["brow_color_rgb"]  # type: ignore[assignment]
     eff_brow_shadow = float(groom["brow_shadow_strength"])
@@ -188,8 +198,11 @@ def build_ict_scene(
             face_resolution=int(face_resolution),
             backhead_resolution=int(backhead_resolution),
             use_cache=bool(use_skin_cache),
+            hair_style=eff_hair_style,
             hair_color_rgb=eff_hair_rgb if eff_hairline_style != "none" else None,
             hairline_style=eff_hairline_style,
+            beard_style=eff_beard_style,
+            beard_color_rgb=eff_beard_rgb if eff_beard_style != "none" else None,
             brow_variant=eff_brow_var,
             brow_color_rgb=eff_brow_rgb,
             brow_shadow_strength=eff_brow_shadow,
@@ -507,6 +520,7 @@ def build_ict_scene(
     wet_secretion_nodes: List[str] = []
     clinical_bindings_by_node: Dict[str, Tuple[np.ndarray, np.ndarray]] = {}
     eyebrow_att = None
+    beard_att = None
     attachments_ms = 0.0
 
     if use_attachments:
@@ -535,6 +549,18 @@ def build_ict_scene(
         # Smoothed strand-textured hair (cranium-bound -> 0.0 cm jaw/smile movement)
         if eff_hair_style != "none":
             hair_att = load_ict_attachment(f"hair_{eff_hair_style}")
+            fh_max_map = {
+                "ponytail": 0.44,
+                "short": 0.56,
+                "receding": 0.46,
+                "long": 0.54,
+                "bob": 0.54,
+                "curly": 0.92,
+                "infant_wispy": 0.28,
+                "wavy_layered": 0.54,
+                "swept_medium": 0.60,
+            }
+            fh_max_cm = fh_max_map.get(eff_hair_style, 0.58)
             hair_pos_cm = hair_att.evaluate(v_cm)
             hair_pos_cm = _apply_hair_clearance_cm(
                 hair_pos_cm,
@@ -542,9 +568,12 @@ def build_ict_scene(
                 v_cm,
                 welded_normals,
                 min_clearance_cm=0.18 if hair_att.is_wispy else 0.24,
+                max_forehead_clearance_cm=fh_max_cm,
             )
             hair_pos_vw = ict.to_viewer_space(hair_pos_cm)
-            hair_n = _compute_smooth_normals(hair_pos_vw, hair_att.faces)
+            hair_n = _compute_groom_blended_normals(
+                hair_pos_cm, hair_att.faces, ict, v_cm, welded_normals, skin_blend=0.55
+            )
             h_diff, h_norm, h_mr = _load_tinted_hair_maps(hair_att, eff_hair_rgb)
             h_pbr = PBRMaterial(
                 name="mat_hair_cards",
@@ -552,9 +581,9 @@ def build_ict_scene(
                 normalTexture=h_norm,
                 metallicRoughnessTexture=h_mr,
                 alphaMode="BLEND" if hair_att.is_wispy else "MASK",
-                alphaCutoff=None if hair_att.is_wispy else (0.16 if eff_hair_style == "curly" else 0.28),
+                alphaCutoff=None if hair_att.is_wispy else 0.48,
                 metallicFactor=0.0,
-                roughnessFactor=1.0 if h_mr is not None else 0.58,
+                roughnessFactor=1.0 if h_mr is not None else 0.56,
                 doubleSided=True,
             )
             h_tm = trimesh.Trimesh(
@@ -570,6 +599,84 @@ def build_ict_scene(
             h_tm.metadata["anatomica_material"] = "hair"
             scene.add_geometry(h_tm, node_name="hair_cards", geom_name="hair_cards")
             attachment_parts.append("hair_cards")
+
+            # Optional outer wispy flyaway & face-framing card layer (bound strictly to cranium)
+            if hair_att.wisp_layer is not None:
+                w_att = hair_att.wisp_layer
+                w_pos_cm = w_att.evaluate(v_cm)
+                w_pos_cm = _apply_hair_clearance_cm(
+                    w_pos_cm,
+                    ict,
+                    v_cm,
+                    welded_normals,
+                    min_clearance_cm=0.20,
+                    max_forehead_clearance_cm=fh_max_cm + 0.08,
+                )
+                w_pos_vw = ict.to_viewer_space(w_pos_cm)
+                w_n = _compute_groom_blended_normals(
+                    w_pos_cm, w_att.faces, ict, v_cm, welded_normals, skin_blend=0.55
+                )
+                w_diff, w_norm, w_mr = _load_tinted_hair_maps(w_att, eff_hair_rgb)
+                w_pbr = PBRMaterial(
+                    name="mat_hair_flyaway_cards",
+                    baseColorTexture=w_diff,
+                    normalTexture=w_norm,
+                    metallicRoughnessTexture=w_mr,
+                    alphaMode="MASK",
+                    alphaCutoff=0.48,
+                    metallicFactor=0.0,
+                    roughnessFactor=1.0 if w_mr is not None else 0.56,
+                    doubleSided=True,
+                )
+                w_tm = trimesh.Trimesh(
+                    vertices=w_pos_vw,
+                    faces=w_att.faces,
+                    vertex_normals=w_n,
+                    visual=TextureVisuals(
+                        uv=w_att.uv if w_att.uv is not None else np.zeros((len(w_pos_vw), 2), dtype=np.float32),
+                        material=w_pbr,
+                    ),
+                    process=False,
+                )
+                w_tm.metadata["anatomica_material"] = "hair"
+                scene.add_geometry(w_tm, node_name="hair_flyaway_cards", geom_name="hair_flyaway_cards")
+                attachment_parts.append("hair_flyaway_cards")
+
+        # Domain-split facial hair / beard cards (bound to upper lip & mandible -> tracks jaw_open/smile!)
+        if eff_beard_style in ICT_BEARD_MESH_STYLES:
+            beard_att = load_ict_attachment(f"beard_{eff_beard_style}")
+            bd_pos_cm = _apply_beard_clearance_cm(
+                beard_att.evaluate(v_cm), ict, v_cm, welded_normals, min_clearance_cm=0.06
+            )
+            bd_pos_vw = ict.to_viewer_space(bd_pos_cm)
+            bd_n = _compute_groom_blended_normals(
+                bd_pos_cm, beard_att.faces, ict, v_cm, welded_normals, skin_blend=0.60
+            )
+            b_diff, b_norm, b_mr = _load_tinted_hair_maps(beard_att, eff_beard_rgb)
+            b_pbr = PBRMaterial(
+                name="mat_beard_cards",
+                baseColorTexture=b_diff,
+                normalTexture=b_norm,
+                metallicRoughnessTexture=b_mr,
+                alphaMode="MASK",
+                alphaCutoff=0.48,
+                metallicFactor=0.0,
+                roughnessFactor=1.0 if b_mr is not None else 0.66,
+                doubleSided=True,
+            )
+            b_tm = trimesh.Trimesh(
+                vertices=bd_pos_vw,
+                faces=beard_att.faces,
+                vertex_normals=bd_n,
+                visual=TextureVisuals(
+                    uv=beard_att.uv if beard_att.uv is not None else np.zeros((len(bd_pos_vw), 2), dtype=np.float32),
+                    material=b_pbr,
+                ),
+                process=False,
+            )
+            b_tm.metadata["anatomica_material"] = "beard"
+            scene.add_geometry(b_tm, node_name="beard_cards", geom_name="beard_cards")
+            attachment_parts.append("beard_cards")
 
         # Fitted clinical shirt bust
         if include_shirt:
@@ -612,6 +719,8 @@ def build_ict_scene(
             cornea_orig_by_node=cornea_orig_by_node,
             lacrimal_orig_by_node=lacrimal_orig_by_node if lacrimal_orig_by_node else None,
             eyebrow_attachment=eyebrow_att,
+            beard_attachment=beard_att,
+            verts_cm=v_cm,
             clinical_bindings_by_node=clinical_bindings_by_node if clinical_bindings_by_node else None,
             include_oral_cavity=True,
         )
@@ -638,6 +747,8 @@ def build_ict_scene(
         "anatomica_character": {
             "hair_style": eff_hair_style,
             "hair_color": str(groom["hair_color_key"]),
+            "beard_style": eff_beard_style,
+            "beard_color": eff_beard_color_key,
             "eyebrow_variant": eff_brow_var,
             "eye_color": eff_eye_color,
             "ethnicity": shape.ethnicity,

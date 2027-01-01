@@ -3,6 +3,8 @@
 from src.renderers.ict.attachments import (
     ICT_ATTACHMENTS_DIR,
     ICT_ATTACHMENTS_TEX_DIR,
+    ICT_BEARD_MESH_STYLES,
+    ICT_BEARD_STYLES,
     ICT_EYEBROW_VARIANTS,
     ICT_HAIR_STYLES,
     ICTSurfaceAttachment,
@@ -93,6 +95,8 @@ __all__ = [
     "HAIR_COLOR_PALETTES",
     "ICT_ATTACHMENTS_DIR",
     "ICT_ATTACHMENTS_TEX_DIR",
+    "ICT_BEARD_MESH_STYLES",
+    "ICT_BEARD_STYLES",
     "ICT_EYEBROW_VARIANTS",
     "ICT_HAIR_STYLES",
     "ICT_MATERIAL_ORDER",

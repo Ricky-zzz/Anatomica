@@ -264,3 +264,17 @@ Third-party binaries under `assets/third_party/` are gitignored and reproduced d
 | **Three.js r169 `RGBELoader.js`** | `src/web/vendor/three/loaders/RGBELoader.js` | **MIT License** | Source: `https://raw.githubusercontent.com/mrdoob/three.js/r169/examples/jsm/loaders/RGBELoader.js` (11,827 bytes, SHA-256 `6dbd6b14f7d86b57474c9261381e53bcba1ffeb76d9f248d5a097135fb4005c9`) |
 | **Poly Haven Studio Softbox HDRI** | `src/web/vendor/env/studio_small_09_1k.hdr` | **CC0-1.0** | Source: `https://dl.polyhaven.org/file/ph-assets/HDRIs/hdr/1k/studio_small_09_1k.hdr` (1,615,248 bytes, SHA-256 `e7cfda5f4e98e623db12b8bfd0184e048488e4855d9c83e2751fb44a32e80c45`) |
 | **Geist Pixel Square** | `src/web/vendor/fonts/GeistPixel-Square.woff2` | **SIL Open Font License 1.1** | Vercel Geist Pixel UI display font |
+
+---
+
+## 6. Project-Authored Procedural Assets — Plan 3 / v4 (`scripts/blender/upgrade_v4_hair_and_beards.py`)
+
+Generated deterministically via headless **Blender 5.3.1** (`--background --python scripts/blender/upgrade_v4_hair_and_beards.py`). Licensed **CC0-1.0 (Public Domain)**; derived meshes for the 7 legacy hairstyles originate from CC0 MakeHuman Community assets (Section 4) fitted to MIT `USC-ICT/ICT-FaceKit` (Section 1).
+
+| Asset Group | Local Path | License | Notes |
+|---|---|---|---|
+| **Procedural Multi-Strand Atlases** | `assets/ict/attachments/textures/hair_card_v4_{diffuse,normal,roughness}.png`, `beard_v4_{diffuse,normal,roughness}.png`, `hair_{wavy_layered,swept_medium}_{diffuse,normal,roughness}.png` | **CC0-1.0** | 1024×1024 4-strip multi-strand RGBA diffuse, OpenGL tangent normal, and 3-channel RGB roughness (`R=strand_var`, `G=roughness`, `B=Kajiya-Kay shift jitter`) |
+| **Upgraded Legacy Hairstyles (7)** | `assets/ict/attachments/hair_{long,bob,ponytail,short,curly,receding,infant_wispy}.npz` + `textures/hair_*_roughness.png` | **CC0-1.0** | Rebuilt with forehead/temple scalp-hug shrink-fit clamp, outer wispy flyaway card layer (`wisp_*`), and RGB roughness shift-jitter maps |
+| **Flagship Portrait Hairstyles (2)** | `assets/ict/attachments/hair_{wavy_layered,swept_medium}.npz` | **CC0-1.0** | 3-tier layered arched curved ribbon cards fitted directly to ICT skull curvature, bound rigidly to cranium |
+| **Forehead/Temple Hair AO Masks (9)** | `assets/ict/skin/masks/hair_ao_{long,bob,ponytail,short,curly,receding,infant_wispy,wavy_layered,swept_medium}.png` | **CC0-1.0** | 2048×2048 `L` contact & directional raycast AO masks (strictly zero spill inside `cheek_ref.png`) |
+| **Facial Hair / Beard Packs (4)** | `assets/ict/attachments/beard_{short,goatee,full}.npz` + `assets/ict/skin/masks/stubble_{light,full,goatee}.png` | **CC0-1.0** | Domain-split barycentric beard cards (mustache bound to maxilla upper lip; chin/jaw/cheek fade bound to mandible) + 2048×2048 `L` follicle stubble underlays (zero spill inside `cheek_ref.png` or lips) |
