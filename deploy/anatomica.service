@@ -1,0 +1,41 @@
+# Anatomica VPS systemd unit template (Hostinger KVM 1 / Azure Standard_B1ms or B2s)
+# Install:
+#   sudo cp deploy/anatomica.service /etc/systemd/system/anatomica.service
+#   sudo systemctl daemon-reload
+#   sudo systemctl enable --now anatomica
+
+[Unit]
+Description=Anatomica Patient Face Generation Service (Internal)
+After=network.target
+
+[Service]
+Type=simple
+User=www-data
+Group=www-data
+WorkingDirectory=/var/www/anatomica
+
+# Keep Laravel + DB responsive for 300-500 students while faculty generate cases
+Nice=15
+IOSchedulingClass=best-effort
+IOSchedulingPriority=6
+MemoryMax=1500M
+MemoryHigh=1200M
+CPUQuota=80%
+
+# VPS-safe defaults (override in /var/www/anatomica/.env as needed)
+Environment=PYTHONUNBUFFERED=1
+Environment=ARM2_ENGINE=v3
+Environment=ARM2_OFFSCREEN_BACKEND=client
+Environment=SKIN_TEXTURE_SIZE=1024
+Environment=MAX_CONCURRENT_RUNS=1
+Environment=OMP_NUM_THREADS=1
+Environment=OPENBLAS_NUM_THREADS=1
+Environment=MKL_NUM_THREADS=1
+
+# Bind strictly to localhost so only Nginx or Laravel (Chansey) can reach FastAPI
+ExecStart=/var/www/anatomica/.venv/bin/uvicorn web_app:app --host 127.0.0.1 --port 8000 --workers 1 --timeout-keep-alive 30
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

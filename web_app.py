@@ -1,18 +1,29 @@
+import base64
 from datetime import datetime
+import gc
+import hmac
+from io import BytesIO
 import json
+import os
 from pathlib import Path
+import queue
 import threading
-from typing import Dict, Optional
+import time
+from typing import Any, Dict, Generator, Optional, Tuple
 import uuid
-from fastapi import FastAPI, HTTPException, Query
+
+from fastapi import Depends, FastAPI, Header, HTTPException, Query
 from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
+from PIL import Image
+import psutil
 from pydantic import BaseModel, Field
 import uvicorn
 
 from config.settings import is_configured_secret, settings
 from src.pipeline.orchestrator import GenerationPipeline
 from src.schema.trait_schema import TraitSchema
+from src.utils.job_queue import GenerationQueue
 from src.utils.llm_client import fetch_opencode_models, get_available_llm_models
 from src.utils.run_store import (
     clear_all_runs,
@@ -47,6 +58,13 @@ DEFAULT_IMAGE_MODELS = [
     {"id": "@cf/black-forest-labs/flux-1-schnell", "label": "FLUX.1 Schnell (Cloudflare)", "provider": "cloudflare"},
 ]
 
+SSE_HEADERS = {
+    "Cache-Control": "no-cache",
+    "X-Accel-Buffering": "no",
+    "Connection": "keep-alive",
+}
+MAX_CLIENT_CAPTURE_BYTES = 12 * 1024 * 1024  # 12 MB safety ceiling for browser PNG uploads
+
 app = FastAPI(title="Anatomica Studio", version="1.0.0")
 app.mount("/results", StaticFiles(directory=str(settings.results_dir)), name="results")
 VENDOR_DIR = WEB_DIR / "vendor"
@@ -55,6 +73,19 @@ if VENDOR_DIR.exists():
 
 _ACTIVE_RUNS_LOCK = threading.Lock()
 _ACTIVE_RUN_CANCELS: Dict[str, Dict[str, threading.Event]] = {}
+_ACTIVE_CAPTURE_SLOTS: Dict[Tuple[str, int], Dict[str, Any]] = {}
+_RUN_QUEUE = GenerationQueue(max_concurrent=settings.max_concurrent_runs)
+
+
+def _require_internal_secret(
+    x_anatomica_secret: Optional[str] = Header(default=None, alias="X-Anatomica-Secret"),
+) -> None:
+    """Enforce X-Anatomica-Secret only when ANATOMICA_INTERNAL_SECRET is configured."""
+    expected = (settings.internal_api_secret or "").strip()
+    if not is_configured_secret(expected):
+        return
+    if not x_anatomica_secret or not hmac.compare_digest(x_anatomica_secret.strip(), expected):
+        raise HTTPException(status_code=401, detail="Invalid or missing internal API secret")
 
 
 def _new_run_id() -> str:
@@ -71,6 +102,136 @@ def _register_run_cancels(run_id: str) -> Dict[str, threading.Event]:
 def _unregister_run_cancels(run_id: str) -> None:
     with _ACTIVE_RUNS_LOCK:
         _ACTIVE_RUN_CANCELS.pop(run_id, None)
+        stale_keys = [k for k in _ACTIVE_CAPTURE_SLOTS if k[0] == run_id]
+        for k in stale_keys:
+            slot = _ACTIVE_CAPTURE_SLOTS.pop(k, None)
+            if slot is not None:
+                slot["event"].set()
+
+
+class _ClientCaptureBridge:
+    """Synchronizes server-side Arm 2 VLM verification with browser-captured frontal PNGs."""
+
+    def __init__(self, run_id: str, timeout_s: float) -> None:
+        self.run_id = run_id
+        self.timeout_s = max(1.0, float(timeout_s))
+
+    def prepare(self, attempt: int, target_path: Path) -> None:
+        slot = {
+            "event": threading.Event(),
+            "target_path": Path(target_path),
+            "status": "pending",
+            "error": None,
+            "started_at": time.perf_counter(),
+            "finished_at": None,
+        }
+        with _ACTIVE_RUNS_LOCK:
+            _ACTIVE_CAPTURE_SLOTS[(self.run_id, int(attempt))] = slot
+
+    def wait(
+        self,
+        attempt: int,
+        cancel_events: Optional[Dict[str, threading.Event]] = None,
+    ) -> Dict[str, Any]:
+        key = (self.run_id, int(attempt))
+        with _ACTIVE_RUNS_LOCK:
+            slot = _ACTIVE_CAPTURE_SLOTS.get(key)
+        if slot is None:
+            return {"ok": False, "error": "Capture slot not registered", "elapsed_ms": 0.0}
+
+        deadline = time.perf_counter() + self.timeout_s
+        arm2_cancel = (cancel_events or {}).get("arm2")
+        try:
+            while not slot["event"].is_set():
+                if arm2_cancel is not None and arm2_cancel.is_set():
+                    return {
+                        "ok": False,
+                        "error": "Cancelled by user",
+                        "elapsed_ms": (time.perf_counter() - slot["started_at"]) * 1000.0,
+                    }
+                remaining = deadline - time.perf_counter()
+                if remaining <= 0:
+                    return {
+                        "ok": False,
+                        "error": f"Timed out after {self.timeout_s:.1f}s waiting for browser capture",
+                        "elapsed_ms": (time.perf_counter() - slot["started_at"]) * 1000.0,
+                    }
+                slot["event"].wait(timeout=min(0.15, remaining))
+
+            end_t = slot.get("finished_at") or time.perf_counter()
+            elapsed_ms = (end_t - slot["started_at"]) * 1000.0
+            if slot.get("status") == "ok" and slot["target_path"].exists():
+                return {"ok": True, "error": None, "elapsed_ms": elapsed_ms}
+            return {
+                "ok": False,
+                "error": slot.get("error") or "Browser capture failed",
+                "elapsed_ms": elapsed_ms,
+            }
+        finally:
+            with _ACTIVE_RUNS_LOCK:
+                _ACTIVE_CAPTURE_SLOTS.pop(key, None)
+
+
+def _stream_with_queue_and_keepalive(
+    run_id: str,
+    cancel_events: Dict[str, threading.Event],
+    produce_events: Any,
+    keepalive_s: float = 3.0,
+) -> Generator[str, None, None]:
+    """Gate execution behind the FIFO queue and emit proxy-safe SSE keepalives."""
+    ticket = _RUN_QUEUE.enqueue(run_id, cancel_events=cancel_events)
+    try:
+        wait_gen = ticket.wait_events(keepalive_interval=keepalive_s)
+        acquired = False
+        while True:
+            try:
+                ev = next(wait_gen)
+            except StopIteration as stop:
+                acquired = bool(stop.value)
+                break
+            if ev is None:
+                yield ": keepalive\n\n"
+            else:
+                yield f"data: {json.dumps(ev, default=str)}\n\n"
+
+        if not acquired:
+            yield f"data: {json.dumps({'type': 'run_stopped', 'run_id': run_id})}\n\n"
+            return
+
+        out_q: "queue.Queue[tuple]" = queue.Queue()
+
+        def _worker() -> None:
+            try:
+                for event in produce_events():
+                    out_q.put(("event", event))
+            except Exception as exc:
+                out_q.put(("error", exc))
+            finally:
+                out_q.put(("done", None))
+
+        worker_thread = threading.Thread(target=_worker, name=f"anatomica-run-{run_id}", daemon=True)
+        worker_thread.start()
+
+        while True:
+            try:
+                kind, payload = out_q.get(timeout=keepalive_s)
+            except queue.Empty:
+                yield ": keepalive\n\n"
+                continue
+            if kind == "event":
+                yield f"data: {json.dumps(payload, default=str)}\n\n"
+            elif kind == "error":
+                raise payload
+            elif kind == "done":
+                break
+        worker_thread.join(timeout=1.0)
+    finally:
+        # Cancel any background pipeline steps if the client disconnected mid-stream.
+        for ev in cancel_events.values():
+            ev.set()
+        ticket.release()
+        _unregister_run_cancels(run_id)
+        gc.collect()
 
 
 class RunRequest(BaseModel):
@@ -79,6 +240,7 @@ class RunRequest(BaseModel):
     model: Optional[str] = Field(default=None)
     image_model: Optional[str] = Field(default=None)
     temperature: Optional[float] = Field(default=None, ge=0.0, le=1.5)
+    client_capture: bool = Field(default=False)
 
 
 class RefineRequest(BaseModel):
@@ -87,10 +249,18 @@ class RefineRequest(BaseModel):
     model: Optional[str] = Field(default=None)
     image_model: Optional[str] = Field(default=None)
     temperature: Optional[float] = Field(default=None, ge=0.0, le=1.5)
+    client_capture: bool = Field(default=False)
 
 
 class StopArmRequest(BaseModel):
     arm: str = Field(default="all")
+
+
+class Arm2CaptureRequest(BaseModel):
+    attempt: int = Field(default=1, ge=1, le=10)
+    image_data_url: Optional[str] = Field(default=None)
+    failed: bool = Field(default=False)
+    error: Optional[str] = Field(default=None, max_length=500)
 
 
 @app.get("/", response_class=HTMLResponse)
@@ -137,6 +307,19 @@ def render_page():
     )
 
 
+@app.get("/api/health")
+def api_health():
+    rss_mb = round(psutil.Process(os.getpid()).memory_info().rss / (1024 * 1024), 2)
+    return {
+        "status": "ok",
+        "rss_mb": rss_mb,
+        "queue": _RUN_QUEUE.snapshot(),
+        "arm2_engine": settings.arm2_engine,
+        "skin_texture_size": settings.skin_texture_size,
+        "arm2_offscreen_backend": settings.arm2_offscreen_backend,
+    }
+
+
 @app.get("/api/config")
 def get_config():
     from src.renderers.ict.model import ict_model_available
@@ -165,6 +348,9 @@ def get_config():
         ),
         "gemini_configured": is_configured_secret(settings.gemini_api_key),
         "arm2_engine": settings.arm2_engine,
+        "skin_texture_size": settings.skin_texture_size,
+        "arm2_offscreen_backend": settings.arm2_offscreen_backend,
+        "max_concurrent_runs": settings.max_concurrent_runs,
         "ict_native": ict_exists,
         "flame_native": flame_exists,
         "models": get_available_llm_models(),
@@ -172,47 +358,112 @@ def get_config():
     }
 
 
-@app.post("/api/runs/stream")
+@app.post("/api/runs/stream", dependencies=[Depends(_require_internal_secret)])
 def stream_run(req: RunRequest):
     pipeline = GenerationPipeline()
     run_id = _new_run_id()
     cancel_events = _register_run_cancels(run_id)
+    use_client_capture = bool(req.client_capture)
+    capture_bridge = (
+        _ClientCaptureBridge(run_id, timeout_s=settings.client_capture_timeout_s)
+        if use_client_capture
+        else None
+    )
 
-    def event_stream():
-        try:
-            for event in pipeline.execute_run_stream(
-                prompt=req.prompt.strip(),
-                mode=req.mode,
-                model_override=req.model,
-                temperature=req.temperature,
-                image_model_override=req.image_model,
-                run_id=run_id,
-                cancel_events=cancel_events,
-            ):
-                yield f"data: {json.dumps(event, default=str)}\n\n"
-        finally:
-            _unregister_run_cancels(run_id)
+    def _produce():
+        return pipeline.execute_run_stream(
+            prompt=req.prompt.strip(),
+            mode=req.mode,
+            model_override=req.model,
+            temperature=req.temperature,
+            image_model_override=req.image_model,
+            run_id=run_id,
+            cancel_events=cancel_events,
+            client_capture=use_client_capture,
+            capture_bridge=capture_bridge,
+        )
 
-    return StreamingResponse(event_stream(), media_type="text/event-stream")
+    return StreamingResponse(
+        _stream_with_queue_and_keepalive(run_id, cancel_events, _produce),
+        media_type="text/event-stream",
+        headers=SSE_HEADERS,
+    )
 
 
-@app.post("/api/runs/{run_id}/stop")
+@app.post("/api/runs/{run_id}/arm2-capture", dependencies=[Depends(_require_internal_secret)])
+def submit_arm2_capture(run_id: str, req: Arm2CaptureRequest):
+    key = (run_id, int(req.attempt))
+    with _ACTIVE_RUNS_LOCK:
+        slot = _ACTIVE_CAPTURE_SLOTS.get(key)
+    if slot is None:
+        raise HTTPException(status_code=404, detail="No active Arm 2 capture slot for this run/attempt")
+
+    if req.failed or not req.image_data_url:
+        slot["status"] = "failed"
+        slot["error"] = req.error or "Client reported capture failure"
+        slot["finished_at"] = time.perf_counter()
+        slot["event"].set()
+        return {"run_id": run_id, "attempt": req.attempt, "accepted": False}
+
+    prefix = "data:image/png;base64,"
+    data_url = req.image_data_url.strip()
+    if not data_url.startswith(prefix):
+        raise HTTPException(status_code=400, detail="Expected data:image/png;base64,... payload")
+
+    try:
+        raw_bytes = base64.b64decode(data_url[len(prefix) :], validate=True)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"Invalid base64 PNG payload: {exc}") from exc
+
+    if len(raw_bytes) == 0 or len(raw_bytes) > MAX_CLIENT_CAPTURE_BYTES:
+        raise HTTPException(status_code=400, detail="Captured PNG exceeds allowed size limit")
+
+    try:
+        with Image.open(BytesIO(raw_bytes)) as im:
+            im.load()
+            rgb = im.convert("RGB")
+            target_path: Path = slot["target_path"]
+            target_path.parent.mkdir(parents=True, exist_ok=True)
+            tmp_path = target_path.with_suffix(".tmp.png")
+            rgb.save(tmp_path, format="PNG")
+            os.replace(tmp_path, target_path)
+    except Exception as exc:
+        slot["status"] = "failed"
+        slot["error"] = f"Invalid PNG image: {exc}"
+        slot["finished_at"] = time.perf_counter()
+        slot["event"].set()
+        raise HTTPException(status_code=400, detail=f"Invalid PNG image: {exc}") from exc
+
+    slot["status"] = "ok"
+    slot["error"] = None
+    slot["finished_at"] = time.perf_counter()
+    slot["event"].set()
+    return {"run_id": run_id, "attempt": req.attempt, "accepted": True}
+
+
+@app.post("/api/runs/{run_id}/stop", dependencies=[Depends(_require_internal_secret)])
 def stop_run_arm(run_id: str, req: StopArmRequest):
     arm = (req.arm or "all").strip().lower()
     if arm not in ("arm1", "arm2", "all"):
         raise HTTPException(status_code=400, detail="Invalid arm; expected arm1, arm2, or all")
     with _ACTIVE_RUNS_LOCK:
         events = _ACTIVE_RUN_CANCELS.get(run_id)
+        capture_slots = [slot for (rid, _att), slot in _ACTIVE_CAPTURE_SLOTS.items() if rid == run_id]
     if not events:
         return {"run_id": run_id, "arm": arm, "stopped": False, "detail": "Run is not active"}
     targets = ["arm1", "arm2"] if arm == "all" else [arm]
     for target in targets:
         if target in events:
             events[target].set()
+    if arm in ("arm2", "all"):
+        for slot in capture_slots:
+            slot["event"].set()
+    if all(ev.is_set() for ev in events.values()):
+        _RUN_QUEUE.release(run_id)
     return {"run_id": run_id, "arm": arm, "stopped": True}
 
 
-@app.post("/api/runs/{run_id}/refine/stream")
+@app.post("/api/runs/{run_id}/refine/stream", dependencies=[Depends(_require_internal_secret)])
 def refine_run(run_id: str, req: RefineRequest):
     prior = load_run(run_id)
     if not prior:
@@ -226,28 +477,36 @@ def refine_run(run_id: str, req: RefineRequest):
     image_model = req.image_model or prior_img_model
     new_run_id = _new_run_id()
     cancel_events = _register_run_cancels(new_run_id)
+    use_client_capture = bool(req.client_capture)
+    capture_bridge = (
+        _ClientCaptureBridge(new_run_id, timeout_s=settings.client_capture_timeout_s)
+        if use_client_capture
+        else None
+    )
 
-    def event_stream():
-        try:
-            for event in pipeline.execute_run_stream(
-                prompt=f"{prior.get('prompt', '')} -> {req.instruction.strip()}",
-                mode=mode,
-                model_override=model,
-                temperature=req.temperature if req.temperature is not None else prior.get("temperature"),
-                base_schema=prior_schema,
-                followup_instruction=req.instruction.strip(),
-                image_model_override=image_model,
-                run_id=new_run_id,
-                cancel_events=cancel_events,
-            ):
-                yield f"data: {json.dumps(event, default=str)}\n\n"
-        finally:
-            _unregister_run_cancels(new_run_id)
+    def _produce():
+        return pipeline.execute_run_stream(
+            prompt=f"{prior.get('prompt', '')} -> {req.instruction.strip()}",
+            mode=mode,
+            model_override=model,
+            temperature=req.temperature if req.temperature is not None else prior.get("temperature"),
+            base_schema=prior_schema,
+            followup_instruction=req.instruction.strip(),
+            image_model_override=image_model,
+            run_id=new_run_id,
+            cancel_events=cancel_events,
+            client_capture=use_client_capture,
+            capture_bridge=capture_bridge,
+        )
 
-    return StreamingResponse(event_stream(), media_type="text/event-stream")
+    return StreamingResponse(
+        _stream_with_queue_and_keepalive(new_run_id, cancel_events, _produce),
+        media_type="text/event-stream",
+        headers=SSE_HEADERS,
+    )
 
 
-@app.get("/api/runs")
+@app.get("/api/runs", dependencies=[Depends(_require_internal_secret)])
 def api_list_runs(q: str = Query(default=""), limit: int = Query(default=50, le=200)):
     return {
         "runs": list_runs(query=q, limit=limit),
@@ -255,12 +514,12 @@ def api_list_runs(q: str = Query(default=""), limit: int = Query(default=50, le=
     }
 
 
-@app.delete("/api/runs")
+@app.delete("/api/runs", dependencies=[Depends(_require_internal_secret)])
 def api_clear_runs(delete_results: bool = Query(default=True)):
     return clear_all_runs(delete_results=delete_results)
 
 
-@app.get("/api/runs/{run_id}")
+@app.get("/api/runs/{run_id}", dependencies=[Depends(_require_internal_secret)])
 def api_get_run(run_id: str):
     run = load_run(run_id)
     if not run:
@@ -268,7 +527,7 @@ def api_get_run(run_id: str):
     return run
 
 
-@app.delete("/api/runs/{run_id}")
+@app.delete("/api/runs/{run_id}", dependencies=[Depends(_require_internal_secret)])
 def api_delete_run(run_id: str, delete_results: bool = Query(default=True)):
     deleted = delete_run(run_id, delete_results=delete_results)
     if not deleted:
@@ -276,12 +535,12 @@ def api_delete_run(run_id: str, delete_results: bool = Query(default=True)):
     return deleted
 
 
-@app.get("/api/insights")
+@app.get("/api/insights", dependencies=[Depends(_require_internal_secret)])
 def api_insights():
     return compute_insights()
 
 
-@app.get("/api/export")
+@app.get("/api/export", dependencies=[Depends(_require_internal_secret)])
 def api_export(format: str = Query(default="csv")):
     if format.lower() == "json":
         return PlainTextResponse(

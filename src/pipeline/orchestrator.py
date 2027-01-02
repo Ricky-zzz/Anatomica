@@ -65,6 +65,34 @@ def _run_cancellable(
         executor.shutdown(wait=False)
 
 
+def _fallback_offscreen_from_glb(
+    glb_path: Optional[Path],
+    schema: TraitSchema,
+    params: Dict[str, Any],
+    output_path: Path,
+) -> tuple[str, float]:
+    """Server-side Playwright-free PNG fallback when browser capture fails or times out."""
+    import trimesh
+    from src.renderers.flame.export import render_scene_offscreen, render_schematic_mesh
+
+    t0 = time.perf_counter()
+    try:
+        if glb_path is not None and Path(glb_path).exists():
+            scene = trimesh.load(str(glb_path), process=False)
+            backend = render_scene_offscreen(
+                scene,
+                output_path,
+                glb_path=glb_path,
+                backend="pyrender",
+                size=min(int(settings.arm2_render_size), 512),
+            )
+            return backend, (time.perf_counter() - t0) * 1000.0
+    except Exception as exc:
+        logger.warning(f"Fallback offscreen render from GLB failed ({exc}); using schematic PNG.")
+    render_schematic_mesh(schema, params, output_path)
+    return "schematic_fallback", (time.perf_counter() - t0) * 1000.0
+
+
 def _to_web_path(path: Optional[Path]) -> Optional[str]:
     if path is None:
         return None
@@ -281,6 +309,8 @@ class GenerationPipeline:
         image_model_override: Optional[str] = None,
         run_id: Optional[str] = None,
         cancel_events: Optional[Dict[str, threading.Event]] = None,
+        client_capture: bool = False,
+        capture_bridge: Optional[Any] = None,
     ) -> Generator[Dict[str, Any], None, None]:
         """
         Execute Compare / Arm 1 / Arm 2 with real-time step telemetry for Web GUI SSE streaming.
@@ -730,11 +760,119 @@ class GenerationPipeline:
                 base_name = generate_result_filename(arm2_schema.raw_input or prompt, ext="png")
                 image_path = settings.arm2_dir / base_name
                 json_path = settings.arm2_dir / base_name.replace(".png", ".json")
+                use_client_capture = bool(client_capture and capture_bridge is not None)
 
-                yield {"type": "step_update", "arm": "arm2", "id": "render", "label": "3D Mesh & Render", "status": "running", "detail": "Building 3D mesh (.glb) & frontal PNG"}
-                render_res = _run_cancellable(
-                    cancel_events, ["arm2"], self.parametric_renderer.render, arm2_schema, image_path
-                )
+                def _run_arm2_render_attempt(
+                    attempt_num: int,
+                    step_id: str,
+                    step_label: str,
+                ) -> Generator[Dict[str, Any], None, Any]:
+                    progress_q: "queue.Queue[str]" = queue.Queue()
+
+                    def _on_progress(msg: str) -> None:
+                        progress_q.put(msg)
+
+                    executor = ThreadPoolExecutor(max_workers=1)
+                    future = executor.submit(
+                        self.parametric_renderer.render,
+                        arm2_schema,
+                        image_path,
+                        skip_offscreen=use_client_capture,
+                        progress_cb=_on_progress,
+                    )
+                    try:
+                        while not future.done():
+                            if _is_arm_cancelled(cancel_events, "arm2"):
+                                raise _ArmCancelled()
+                            while True:
+                                try:
+                                    msg = progress_q.get_nowait()
+                                except queue.Empty:
+                                    break
+                                yield {
+                                    "type": "step_update",
+                                    "arm": "arm2",
+                                    "id": step_id,
+                                    "label": step_label,
+                                    "status": "running",
+                                    "detail": msg,
+                                }
+                            time.sleep(0.05)
+                        while True:
+                            try:
+                                msg = progress_q.get_nowait()
+                            except queue.Empty:
+                                break
+                            yield {
+                                "type": "step_update",
+                                "arm": "arm2",
+                                "id": step_id,
+                                "label": step_label,
+                                "status": "running",
+                                "detail": msg,
+                            }
+                        res = future.result()
+                    finally:
+                        executor.shutdown(wait=False)
+
+                    if use_client_capture and res.error is None:
+                        g_str = res.metadata.get("glb_path")
+                        g_path = Path(g_str) if g_str else None
+                        if g_path is not None and g_path.exists():
+                            capture_bridge.prepare(attempt_num, image_path)
+                            yield {
+                                "type": "step_update",
+                                "arm": "arm2",
+                                "id": step_id,
+                                "label": step_label,
+                                "status": "running",
+                                "detail": "Capturing frontal render in browser",
+                            }
+                            yield {
+                                "type": "arm2_glb_ready",
+                                "run_id": run_id,
+                                "arm": "arm2",
+                                "attempt": attempt_num,
+                                "glb_url": _to_web_path(g_path),
+                                "lighting_mode": getattr(self.parametric_renderer, "lighting_mode", "clinical"),
+                                "render_size": int(settings.arm2_render_size),
+                            }
+                            cap_res = capture_bridge.wait(attempt_num, cancel_events)
+                            if _is_arm_cancelled(cancel_events, "arm2"):
+                                raise _ArmCancelled()
+                            if cap_res.get("ok"):
+                                cap_ms = float(cap_res.get("elapsed_ms", 0.0))
+                                res.metadata["offscreen_backend"] = "browser_three"
+                                res.metadata["offscreen_ms"] = round(cap_ms, 2)
+                                res.generation_time_ms += cap_ms
+                            else:
+                                logger.warning(
+                                    "Browser capture fallback for %s attempt %d: %s",
+                                    run_id,
+                                    attempt_num,
+                                    cap_res.get("error") or "timeout",
+                                )
+                                yield {
+                                    "type": "step_update",
+                                    "arm": "arm2",
+                                    "id": step_id,
+                                    "label": step_label,
+                                    "status": "running",
+                                    "detail": "Browser capture unavailable — using CPU fallback",
+                                }
+                                fb_backend, fb_ms = _fallback_offscreen_from_glb(
+                                    g_path,
+                                    arm2_schema,
+                                    res.metadata.get("parameters") or mapped_params,
+                                    image_path,
+                                )
+                                res.metadata["offscreen_backend"] = fb_backend
+                                res.metadata["offscreen_ms"] = round(fb_ms, 2)
+                                res.generation_time_ms += fb_ms
+                    return res
+
+                yield {"type": "step_update", "arm": "arm2", "id": "render", "label": "3D Mesh & Render", "status": "running", "detail": "Building 3D mesh (.glb)"}
+                render_res = yield from _run_arm2_render_attempt(1, "render", "3D Mesh & Render")
                 glb_path_str = render_res.metadata.get("glb_path")
                 glb_path = Path(glb_path_str) if glb_path_str else None
                 if render_res.metadata.get("is_ict_native"):
@@ -743,6 +881,8 @@ class GenerationPipeline:
                     engine_label = "FLAME 2023"
                 else:
                     engine_label = "Anatomical 3D GLB + PNG"
+                if render_res.metadata.get("offscreen_backend") == "browser_three":
+                    engine_label = f"{engine_label} • browser render"
                 render_step = {
                     "id": "render",
                     "label": "3D Mesh & Render",
@@ -814,8 +954,8 @@ class GenerationPipeline:
                             "status": "running",
                             "detail": f"3D param nudge #{loop_idx + 1} for: {', '.join(fix_reasons)} (gains={nudge['sign_gains']})",
                         }
-                        render_retry = _run_cancellable(
-                            cancel_events, ["arm2"], self.parametric_renderer.render, arm2_schema, image_path
+                        render_retry = yield from _run_arm2_render_attempt(
+                            loop_idx + 2, "verify", "VLM Verify"
                         )
                         latest_render_res = render_retry
                         render_step["duration_ms"] = round(render_step["duration_ms"] + render_retry.generation_time_ms, 1)

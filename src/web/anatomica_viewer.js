@@ -1362,7 +1362,13 @@ export function createAnatomicaViewer(container, options = {}) {
   const interactive = options.interactive !== false;
   const fillContainer = Boolean(options.fillContainer);
   const preserveDrawingBuffer = Boolean(options.preserveDrawingBuffer);
-  const fixedPixelRatio = options.pixelRatio ?? (interactive ? Math.min(window.devicePixelRatio || 1, 2) : 1);
+  const isCoarsePointer =
+    interactive &&
+    typeof window !== 'undefined' &&
+    typeof window.matchMedia === 'function' &&
+    window.matchMedia('(pointer: coarse)').matches;
+  const maxInteractiveDpr = isCoarsePointer ? 1.5 : 2;
+  const fixedPixelRatio = options.pixelRatio ?? (interactive ? Math.min(window.devicePixelRatio || 1, maxInteractiveDpr) : 1);
   const initialW = options.width || container.clientWidth || (fillContainer ? 960 : 380);
   const initialH = options.height || (fillContainer ? (container.clientHeight || 620) : 290);
 
@@ -1407,7 +1413,9 @@ export function createAnatomicaViewer(container, options = {}) {
 
   const cfg = ANATOMICA_VIEWER_CONFIG;
   const maxTexSize = renderer.capabilities?.maxTextureSize || 2048;
-  const shadowMapSize = maxTexSize >= 2048 ? cfg.keyLight.shadowMapSize : 1024;
+  const shadowMapSize = isCoarsePointer
+    ? 1024
+    : (maxTexSize >= 2048 ? cfg.keyLight.shadowMapSize : 1024);
   const keyLight = new THREE.DirectionalLight(cfg.keyLight.color, cfg.keyLight.intensity);
   keyLight.position.set(...cfg.keyLight.position);
   keyLight.target.position.set(0, -0.05, 0);
@@ -1998,5 +2006,64 @@ export function registerGlobalViewerHooks() {
           container.innerHTML = `<img src="${fallbackPngUrl}" class="output-img" />`;
         }
       });
+  };
+
+  let _offscreenCaptureViewer = null;
+  let _offscreenCaptureHost = null;
+  let _captureChain = Promise.resolve();
+
+  function _nextAnimFrame() {
+    return new Promise((resolve) => requestAnimationFrame(() => resolve()));
+  }
+
+  window.captureGlbClinicalPng = function (glbUrl, opts = {}) {
+    const size = Math.max(256, Math.min(1024, Number(opts.size || 1024)));
+    const lightingMode = opts.lightingMode === 'studio' ? 'studio' : 'clinical';
+
+    const task = async () => {
+      if (!_offscreenCaptureHost) {
+        _offscreenCaptureHost = document.createElement('div');
+        _offscreenCaptureHost.setAttribute('aria-hidden', 'true');
+        _offscreenCaptureHost.style.cssText =
+          'position:fixed;left:-9999px;top:-9999px;width:1024px;height:1024px;pointer-events:none;visibility:hidden;overflow:hidden;';
+        document.body.appendChild(_offscreenCaptureHost);
+      }
+      if (!_offscreenCaptureViewer) {
+        _offscreenCaptureViewer = createAnatomicaViewer(_offscreenCaptureHost, {
+          interactive: false,
+          preserveDrawingBuffer: true,
+          pixelRatio: 1,
+          width: size,
+          height: size,
+          lightingMode,
+        });
+      }
+      const viewer = _offscreenCaptureViewer;
+      _offscreenCaptureHost.style.width = `${size}px`;
+      _offscreenCaptureHost.style.height = `${size}px`;
+      viewer.resize(size, size);
+      viewer.setLightingMode(lightingMode);
+      await viewer.whenEnvironmentReady();
+      try {
+        await viewer.loadGlb(glbUrl);
+        viewer.applyExamState({
+          examAction: opts.examAction || 'neutral',
+          severity: opts.severity !== undefined ? opts.severity : 0.5,
+          morphWeights: opts.morphWeights || null,
+        });
+        viewer.setView(opts.view || 'front');
+        viewer.renderNow();
+        await _nextAnimFrame();
+        viewer.renderNow();
+        await _nextAnimFrame();
+        return viewer.renderer.domElement.toDataURL('image/png');
+      } finally {
+        viewer.disposeCurrentModel();
+      }
+    };
+
+    const run = _captureChain.then(task, task);
+    _captureChain = run.catch(() => {});
+    return run;
   };
 }

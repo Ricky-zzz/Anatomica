@@ -67,6 +67,11 @@ class Settings(BaseSettings):
     default_skin_tone: str = Field(default="monk_4", validation_alias="DEFAULT_SKIN_TONE")
     max_edit_loops: int = Field(default=1, validation_alias="MAX_EDIT_LOOPS")
 
+    # VPS Concurrency, Browser Capture & Internal API Protection
+    max_concurrent_runs: int = Field(default=1, validation_alias="MAX_CONCURRENT_RUNS")
+    client_capture_timeout_s: float = Field(default=30.0, validation_alias="CLIENT_CAPTURE_TIMEOUT_S")
+    internal_api_secret: str = Field(default="", validation_alias="ANATOMICA_INTERNAL_SECRET")
+
     results_dir: Path = BASE_DIR / "results"
     runs_dir: Path = BASE_DIR / "results" / "runs"
     logs_dir: Path = BASE_DIR / "results" / "logs"
@@ -87,9 +92,9 @@ class Settings(BaseSettings):
     @classmethod
     def _validate_arm2_offscreen_backend(cls, value: str) -> str:
         normalized = (value or "").strip().lower()
-        if normalized not in {"auto", "web", "pyrender"}:
+        if normalized not in {"auto", "web", "pyrender", "client"}:
             raise ValueError(
-                f"Unsupported ARM2_OFFSCREEN_BACKEND '{value}'. Expected 'auto', 'web', or 'pyrender'."
+                f"Unsupported ARM2_OFFSCREEN_BACKEND '{value}'. Expected 'auto', 'web', 'pyrender', or 'client'."
             )
         return normalized
 
@@ -106,6 +111,22 @@ class Settings(BaseSettings):
         if int(value) not in {512, 1024, 2048}:
             raise ValueError(f"Unsupported SKIN_TEXTURE_SIZE '{value}'. Expected 512, 1024, or 2048.")
         return int(value)
+
+    @field_validator("max_concurrent_runs")
+    @classmethod
+    def _validate_max_concurrent_runs(cls, value: int) -> int:
+        val = int(value)
+        if val < 1:
+            raise ValueError(f"Unsupported MAX_CONCURRENT_RUNS '{value}'. Expected >= 1.")
+        return val
+
+    @field_validator("client_capture_timeout_s")
+    @classmethod
+    def _validate_client_capture_timeout_s(cls, value: float) -> float:
+        val = float(value)
+        if val < 1.0:
+            raise ValueError(f"Unsupported CLIENT_CAPTURE_TIMEOUT_S '{value}'. Expected >= 1.0.")
+        return val
 
     model_config = SettingsConfigDict(
         env_file=str(BASE_DIR / ".env"),

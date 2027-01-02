@@ -16,7 +16,7 @@ import io
 import logging
 from pathlib import Path
 import time
-from typing import Any, Dict, List, Mapping, Optional, Tuple
+from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
 
 import numpy as np
 from PIL import Image
@@ -120,12 +120,21 @@ def build_ict_scene(
     beard_color: Optional[str] = None,
     eye_color: Optional[str] = None,
     include_shirt: bool = True,
+    progress_cb: Optional[Callable[[str], None]] = None,
 ) -> Tuple[trimesh.Scene, Dict[str, Any]]:
     """Build the complete production Arm 2 v3 (ICT-FaceKit) `trimesh.Scene` and metadata.
 
     Zero-drift invariant: toggling `enable_pbr`, `enable_attachments`, or `enable_morphs`
     NEVER alters `M_Face` rest-pose vertex coordinates (strictly 0.0 mm drift).
     """
+    def _report(msg: str) -> None:
+        if progress_cb is not None:
+            try:
+                progress_cb(msg)
+            except Exception:
+                pass
+
+    _report("Sculpting ICT-FaceKit mesh & clinical geometry")
     ict = model if model is not None else load_ict_model(model_path=model_path)
     clinical_params: Dict[str, Any] = (
         dict(params) if params is not None else map_ict_clinical_parameters(schema)
@@ -190,6 +199,7 @@ def build_ict_scene(
     pbr_meta: Dict[str, Any] = {"pbr_applied": False}
 
     if use_pbr:
+        _report(f"Compositing {int(face_resolution)}px skin PBR textures")
         skin_pbr = compose_ict_skin_pbr(
             schema,
             age_years=eff_age,
@@ -516,6 +526,7 @@ def build_ict_scene(
     scene.add_geometry(cap_tm, node_name="M_OralCavity", geom_name="M_OralCavity")
 
     # 8. Phase 4/5 attachments: fuller lower-set eyebrows, smoothed strand hair, shirt bust, wet films
+    _report("Fitting hair, eyebrows & clinical attachments")
     use_attachments = bool(enable_attachments and ict_attachments_available())
     attachment_parts: List[str] = []
     wet_secretion_nodes: List[str] = []
@@ -725,6 +736,7 @@ def build_ict_scene(
         attachments_ms = (time.perf_counter() - t_att) * 1000.0
 
     # 9. Phase 6 native FACS morph targets + clinical animation rig profile
+    _report("Computing clinical exam morph targets")
     morph_targets: Optional[Dict[str, Dict[str, np.ndarray]]] = None
     morphs_applied = False
     morph_build_ms = 0.0

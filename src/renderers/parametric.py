@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 from pathlib import Path
 import time
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Callable, Dict, Optional, Tuple
 
 import numpy as np
 
@@ -163,12 +163,26 @@ class ParametricRenderer(BaseRenderer):
     def map_schema_to_parameters(self, schema: TraitSchema) -> Dict[str, Any]:
         return map_schema_to_parameters(schema)
 
-    def render(self, schema: TraitSchema, output_path: Path) -> RenderResult:
+    def render(
+        self,
+        schema: TraitSchema,
+        output_path: Path,
+        *,
+        skip_offscreen: bool = False,
+        progress_cb: Optional[Callable[[str], None]] = None,
+    ) -> RenderResult:
         start_time = time.time()
         output_path.parent.mkdir(parents=True, exist_ok=True)
         glb_path = output_path.with_suffix(".glb")
 
         params = self.map_schema_to_parameters(schema)
+
+        def _report(msg: str) -> None:
+            if progress_cb is not None:
+                try:
+                    progress_cb(msg)
+                except Exception:
+                    pass
 
         try:
             extra_meta: Dict[str, Any] = {}
@@ -179,8 +193,8 @@ class ParametricRenderer(BaseRenderer):
             if self.engine == "v3":
                 ict_file = self._resolve_ict_path()
                 if ict_file is not None:
-                    face_res = int(self.texture_size) if self.texture_size is not None else 2048
-                    bh_res = min(1024, face_res)
+                    face_res = int(self.texture_size) if self.texture_size is not None else int(settings.skin_texture_size)
+                    bh_res = 512 if face_res <= 1024 else min(1024, face_res)
                     scene, extra_meta = build_ict_scene(
                         schema=schema,
                         params=params,
@@ -191,14 +205,17 @@ class ParametricRenderer(BaseRenderer):
                         sss_enabled=self.sss_enabled,
                         face_resolution=face_res,
                         backhead_resolution=bh_res,
+                        progress_cb=_report,
                     )
                     model_source = f"USC-ICT ICT-FaceKit ({ict_file.name}, v3 CPU)"
                     is_ict = True
                     active_model_path = ict_file
+                    _report("Exporting compact GLB (sparse morphs)")
                     export_ict_glb(scene, glb_path, extra_meta)
                 else:
                     scene = build_fallback_parametric_head_scene(schema, params)
                     model_source = "Parametric 3D Anatomical Head (Fallback, CPU)"
+                    _report("Exporting fallback 3D GLB")
                     export_glb_with_extras(
                         scene,
                         glb_path,
@@ -207,6 +224,7 @@ class ParametricRenderer(BaseRenderer):
             else:
                 flame_file = self._resolve_flame_path()
                 if flame_file is not None:
+                    _report("Sculpting FLAME 2023 mesh & PBR textures")
                     scene, extra_meta = self._build_flame_scene(flame_file, schema, params)
                     model_source = f"FLAME 2023 Open ({flame_file.name}, v2 CPU)"
                     is_flame = True
@@ -227,6 +245,7 @@ class ParametricRenderer(BaseRenderer):
                 if rig_profile is not None:
                     asset_extras["anatomica_rig"] = rig_profile
 
+                _report("Exporting compact GLB (sparse morphs)")
                 export_glb_with_extras(
                     scene,
                     glb_path,
@@ -234,16 +253,21 @@ class ParametricRenderer(BaseRenderer):
                     morph_targets_by_node=morph_targets_by_node,
                 )
 
-            t_off = time.perf_counter()
-            offscreen_backend = render_scene_offscreen(
-                scene,
-                output_path,
-                glb_path=glb_path,
-                backend=self.offscreen_backend,
-                size=self.render_size,
-                lighting_mode=self.lighting_mode,
-            )
-            offscreen_ms = (time.perf_counter() - t_off) * 1000.0
+            if skip_offscreen:
+                offscreen_backend = "client_pending"
+                offscreen_ms = 0.0
+            else:
+                _report("Rendering frontal clinical PNG")
+                t_off = time.perf_counter()
+                offscreen_backend = render_scene_offscreen(
+                    scene,
+                    output_path,
+                    glb_path=glb_path,
+                    backend=self.offscreen_backend,
+                    size=self.render_size,
+                    lighting_mode=self.lighting_mode,
+                )
+                offscreen_ms = (time.perf_counter() - t_off) * 1000.0
             elapsed_ms = (time.time() - start_time) * 1000.0
             return RenderResult(
                 arm="arm2_parametric",

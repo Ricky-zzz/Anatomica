@@ -925,6 +925,7 @@
         prompt,
         mode: selectedMode,
         model: selectedModel,
+        client_capture: true,
       });
     }
 
@@ -971,6 +972,7 @@
       await executeStream(`/api/runs/${currentRunId}/refine/stream`, {
         instruction,
         model: selectedModel,
+        client_capture: true,
       });
     }
 
@@ -1033,7 +1035,13 @@
     }
 
     function handleStreamEvent(evt) {
-      if (evt.type === 'run_start') {
+      if (evt.type === 'queued') {
+        currentRunId = evt.run_id;
+        renderQueuedBanner(evt);
+        if (pendingStopAll) {
+          stopAllArms();
+        }
+      } else if (evt.type === 'run_start') {
         currentRunId = evt.run_id;
         setupArmColumns(evt.selected_arms, true);
         if (pendingStopAll) {
@@ -1043,6 +1051,10 @@
         if (!stoppedArms.has(evt.arm)) {
           updateStepRow(evt.arm, evt);
         }
+      } else if (evt.type === 'arm2_glb_ready') {
+        if (!stoppedArms.has('arm2')) {
+          handleArm2GlbReady(evt);
+        }
       } else if (evt.type === 'arm_complete') {
         renderArmOutput(evt.arm, evt.data);
       } else if (evt.type === 'arm_stopped') {
@@ -1051,7 +1063,113 @@
         renderCompletedRun(evt.run);
         refreshRuns();
       } else if (evt.type === 'run_stopped') {
+        const grid = document.getElementById('arms-grid');
+        if (grid && grid.querySelector('#queue-status-strip')) {
+          grid.innerHTML = `<div class="notice-strip" style="grid-column:1 / -1;">Queued run cancelled.</div>`;
+        }
         refreshRuns();
+      }
+    }
+
+    function renderQueuedBanner(evt) {
+      const grid = document.getElementById('arms-grid');
+      if (!grid) return;
+      grid.className = 'grid-single';
+      const pos = Number(evt.position || 1);
+      const ahead = Math.max(0, Number(evt.ahead ?? (pos - 1)));
+      const aheadLabel = ahead === 0
+        ? 'Starting as soon as the current generation finishes'
+        : `${ahead} ${ahead === 1 ? 'case' : 'cases'} ahead of you`;
+      grid.innerHTML = `
+        <div id="queue-status-strip" class="notice-strip" style="grid-column:1 / -1;display:flex;align-items:center;justify-content:space-between;gap:0.75rem;">
+          <div style="display:flex;align-items:center;gap:0.65rem;">
+            <span class="spinner"></span>
+            <span><strong>Queued (#${pos})</strong> — ${escapeHtml(aheadLabel)}.</span>
+          </div>
+          <button type="button" onclick="stopAllArms()" class="btn-secondary" style="padding:0.25rem 0.6rem;font-size:11px;">cancel</button>
+        </div>
+      `;
+    }
+
+    async function handleArm2GlbReady(evt) {
+      const runId = evt.run_id || currentRunId;
+      const attempt = Number(evt.attempt || 1);
+      const rawGlbUrl = evt.glb_url || '';
+      const ts = Date.now();
+      const glbUrl = rawGlbUrl ? `${rawGlbUrl}?t=${ts}` : '';
+
+      // Immediately mount interactive 3D viewer while browser captures clinical PNG for VLM verify.
+      if (rawGlbUrl) {
+        mountArm2Stage(rawGlbUrl, glbUrl, '', '', attempt);
+      }
+
+      if (!runId || !rawGlbUrl || typeof window.captureGlbClinicalPng !== 'function') {
+        if (runId) {
+          fetch(`/api/runs/${encodeURIComponent(runId)}/arm2-capture`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ attempt, failed: true, error: 'Browser WebGL capture hook unavailable' }),
+          }).catch(() => {});
+        }
+        return;
+      }
+
+      try {
+        const dataUrl = await window.captureGlbClinicalPng(glbUrl, {
+          size: Number(evt.render_size || 1024),
+          lightingMode: evt.lighting_mode || 'clinical',
+        });
+        await fetch(`/api/runs/${encodeURIComponent(runId)}/arm2-capture`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ attempt, image_data_url: dataUrl }),
+        });
+      } catch (err) {
+        await fetch(`/api/runs/${encodeURIComponent(runId)}/arm2-capture`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ attempt, failed: true, error: String(err?.message || err) }),
+        }).catch(() => {});
+      }
+    }
+
+    function mountArm2Stage(rawGlbUrl, glbUrl, rawPngUrl, pngUrl, attemptTag = 0) {
+      const box = document.getElementById('output-arm2');
+      if (!box) return;
+      const ts = Date.now();
+      const viewerId = `viewer-3d-${ts}`;
+      const hasGlb = Boolean(rawGlbUrl);
+      const initLighting = getStoredLightingMode();
+      latestArmMedia.arm2 = {
+        rawUrl: rawPngUrl || '',
+        loadedUrl: pngUrl || '',
+        glbRawUrl: rawGlbUrl || '',
+        glbUrl: glbUrl || '',
+        hasGlb,
+        viewerId,
+        attemptTag,
+      };
+      box.innerHTML = `
+        <div style="width:100%;display:flex;flex-direction:column;gap:0.35rem;">
+          <div class="viewer-toolbar">
+            <span class="micro-label">${hasGlb ? 'drag to orbit · scroll zoom' : 'frontal render'}</span>
+            <div class="viewer-controls">
+              ${hasGlb ? `<button type="button" onclick="document.getElementById('${viewerId}')?._resetView?.('front')" class="viewer-btn">front</button>` : ''}
+              ${hasGlb ? `<button type="button" onclick="document.getElementById('${viewerId}')?._resetView?.('angle')" class="viewer-btn">angle</button>` : ''}
+              ${hasGlb ? `<button type="button" onclick="toggleLightingMode()" data-lighting-toggle="1" class="viewer-btn ${initLighting === 'studio' ? 'viewer-btn--inverted' : ''}" title="Switch Studio Portrait / Clinical White lighting" aria-pressed="${initLighting === 'studio' ? 'true' : 'false'}">${initLighting}</button>` : ''}
+              ${hasGlb ? `<button type="button" onclick="toggleArm2Mode('${viewerId}')" id="toggle-${viewerId}" class="viewer-btn viewer-btn--inverted">png</button>` : ''}
+              <button type="button" onclick="openExploreArm('arm2')" class="viewer-btn viewer-btn--icon" title="Maximize 3D model" aria-label="Maximize 3D model">${maximizeIconSvg()}</button>
+            </div>
+          </div>
+          <div id="${viewerId}" style="width:100%;height:290px;border-radius:var(--radius-thumb);overflow:hidden;"></div>
+          <img id="png-${viewerId}" src="${escapeHtml(pngUrl)}" onclick="openExploreArm('arm2', true)" alt="3D frontal render" class="output-img hidden" />
+        </div>
+      `;
+      if (hasGlb && window.mount3DViewer) {
+        setTimeout(() => window.mount3DViewer(viewerId, glbUrl, pngUrl, { lightingMode: initLighting }), 20);
+      } else {
+        document.getElementById(viewerId).classList.add('hidden');
+        document.getElementById(`png-${viewerId}`).classList.remove('hidden');
       }
     }
 
@@ -1224,33 +1342,25 @@
           </div>
         `;
       } else {
-        const viewerId = `viewer-3d-${ts}`;
         const hasGlb = Boolean(data.glb_url);
         const glbUrl = data.glb_url ? `${data.glb_url}?t=${ts}` : '';
         const pngUrl = data.image_url ? `${data.image_url}?t=${ts}` : '';
-        const initLighting = getStoredLightingMode();
-        latestArmMedia.arm2 = { rawUrl: data.image_url || '', loadedUrl: pngUrl, glbRawUrl: data.glb_url || '', glbUrl, hasGlb };
-        box.innerHTML = `
-          <div style="width:100%;display:flex;flex-direction:column;gap:0.35rem;">
-            <div class="viewer-toolbar">
-              <span class="micro-label">${hasGlb ? 'drag to orbit · scroll zoom' : 'frontal render'}</span>
-              <div class="viewer-controls">
-                ${hasGlb ? `<button type="button" onclick="document.getElementById('${viewerId}')?._resetView?.('front')" class="viewer-btn">front</button>` : ''}
-                ${hasGlb ? `<button type="button" onclick="document.getElementById('${viewerId}')?._resetView?.('angle')" class="viewer-btn">angle</button>` : ''}
-                ${hasGlb ? `<button type="button" onclick="toggleLightingMode()" data-lighting-toggle="1" class="viewer-btn ${initLighting === 'studio' ? 'viewer-btn--inverted' : ''}" title="Switch Studio Portrait / Clinical White lighting" aria-pressed="${initLighting === 'studio' ? 'true' : 'false'}">${initLighting}</button>` : ''}
-                ${hasGlb ? `<button type="button" onclick="toggleArm2Mode('${viewerId}')" id="toggle-${viewerId}" class="viewer-btn viewer-btn--inverted">png</button>` : ''}
-                <button type="button" onclick="openExploreArm('arm2')" class="viewer-btn viewer-btn--icon" title="Maximize 3D model" aria-label="Maximize 3D model">${maximizeIconSvg()}</button>
-              </div>
-            </div>
-            <div id="${viewerId}" style="width:100%;height:290px;border-radius:var(--radius-thumb);overflow:hidden;"></div>
-            <img id="png-${viewerId}" src="${escapeHtml(pngUrl)}" onclick="openExploreArm('arm2', true)" alt="3D frontal render" class="output-img hidden" />
-          </div>
-        `;
-        if (hasGlb && window.mount3DViewer) {
-          setTimeout(() => window.mount3DViewer(viewerId, glbUrl, pngUrl, { lightingMode: initLighting }), 20);
+        const existing = latestArmMedia.arm2;
+        const alreadyMounted =
+          hasGlb &&
+          existing &&
+          existing.glbRawUrl === data.glb_url &&
+          existing.viewerId &&
+          document.getElementById(existing.viewerId) &&
+          Number(existing.attemptTag || 0) === Number((data.attempt_history || []).length || 1);
+
+        if (alreadyMounted) {
+          existing.rawUrl = data.image_url || '';
+          existing.loadedUrl = pngUrl;
+          const pngEl = document.getElementById(`png-${existing.viewerId}`);
+          if (pngEl && pngUrl) pngEl.src = pngUrl;
         } else {
-          document.getElementById(viewerId).classList.add('hidden');
-          document.getElementById(`png-${viewerId}`).classList.remove('hidden');
+          mountArm2Stage(data.glb_url || '', glbUrl, data.image_url || '', pngUrl, (data.attempt_history || []).length || 1);
         }
       }
     }

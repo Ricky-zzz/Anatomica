@@ -242,34 +242,115 @@ def export_glb_with_extras(
                             f"Morph target '{t_name}' on '{node_name}' has shape {delta_f32.shape}, "
                             f"expected ({expected_count}, 3)"
                         )
-                    while len(blob) % 4 != 0:
-                        blob.append(0)
-                    byte_offset = len(blob)
-                    raw_vec = delta_f32.tobytes()
-                    blob.extend(raw_vec)
 
-                    bv_idx = len(gltf.bufferViews)
-                    gltf.bufferViews.append(
-                        pygltflib.BufferView(
-                            buffer=0,
-                            byteOffset=byte_offset,
-                            byteLength=len(raw_vec),
-                            target=pygltflib.ARRAY_BUFFER,
+                    # Use standard glTF 2.0 sparse accessors when >45% of vertices have zero delta.
+                    # Drops dense 3.9 MB float32 morph payloads to ~0.4-0.6 MB with native Three.js support.
+                    nz_mask = np.any(np.abs(delta_f32) > 1e-5, axis=1)
+                    nz_indices = np.flatnonzero(nz_mask)
+                    nz_count = int(nz_indices.size)
+                    use_sparse = expected_count > 0 and nz_count < int(expected_count * 0.55)
+
+                    if use_sparse:
+                        if nz_count == 0:
+                            # glTF 2.0 requires sparse.count >= 1; emit a single zero delta at vertex 0.
+                            nz_indices = np.array([0], dtype=np.int64)
+                            nz_values = np.zeros((1, 3), dtype=np.float32)
+                            d_min = [0.0, 0.0, 0.0]
+                            d_max = [0.0, 0.0, 0.0]
+                        else:
+                            nz_values = np.ascontiguousarray(delta_f32[nz_indices], dtype=np.float32)
+                            # Full accessor min/max includes implicit zeros at untouched vertices.
+                            d_min = [float(min(0.0, float(x))) for x in nz_values.min(axis=0)]
+                            d_max = [float(max(0.0, float(x))) for x in nz_values.max(axis=0)]
+
+                        if expected_count <= 65535:
+                            idx_arr = np.ascontiguousarray(nz_indices, dtype=np.uint16)
+                            idx_comp = pygltflib.UNSIGNED_SHORT
+                        else:
+                            idx_arr = np.ascontiguousarray(nz_indices, dtype=np.uint32)
+                            idx_comp = pygltflib.UNSIGNED_INT
+
+                        while len(blob) % 4 != 0:
+                            blob.append(0)
+                        idx_off = len(blob)
+                        raw_idx = idx_arr.tobytes()
+                        blob.extend(raw_idx)
+                        idx_bv = len(gltf.bufferViews)
+                        gltf.bufferViews.append(
+                            pygltflib.BufferView(
+                                buffer=0,
+                                byteOffset=idx_off,
+                                byteLength=len(raw_idx),
+                            )
                         )
-                    )
-                    d_min = [float(x) for x in delta_f32.min(axis=0)]
-                    d_max = [float(x) for x in delta_f32.max(axis=0)]
-                    acc_idx = len(gltf.accessors)
-                    gltf.accessors.append(
-                        pygltflib.Accessor(
-                            bufferView=bv_idx,
-                            componentType=pygltflib.FLOAT,
-                            count=expected_count,
-                            type=pygltflib.VEC3,
-                            min=d_min,
-                            max=d_max,
+
+                        while len(blob) % 4 != 0:
+                            blob.append(0)
+                        val_off = len(blob)
+                        raw_val = nz_values.tobytes()
+                        blob.extend(raw_val)
+                        val_bv = len(gltf.bufferViews)
+                        gltf.bufferViews.append(
+                            pygltflib.BufferView(
+                                buffer=0,
+                                byteOffset=val_off,
+                                byteLength=len(raw_val),
+                            )
                         )
-                    )
+
+                        acc_idx = len(gltf.accessors)
+                        gltf.accessors.append(
+                            pygltflib.Accessor(
+                                bufferView=None,
+                                byteOffset=None,
+                                componentType=pygltflib.FLOAT,
+                                count=expected_count,
+                                type=pygltflib.VEC3,
+                                min=d_min,
+                                max=d_max,
+                                sparse=pygltflib.Sparse(
+                                    count=int(nz_indices.size),
+                                    indices=pygltflib.AccessorSparseIndices(
+                                        bufferView=idx_bv,
+                                        byteOffset=0,
+                                        componentType=idx_comp,
+                                    ),
+                                    values=pygltflib.AccessorSparseValues(
+                                        bufferView=val_bv,
+                                        byteOffset=0,
+                                    ),
+                                ),
+                            )
+                        )
+                    else:
+                        while len(blob) % 4 != 0:
+                            blob.append(0)
+                        byte_offset = len(blob)
+                        raw_vec = delta_f32.tobytes()
+                        blob.extend(raw_vec)
+
+                        bv_idx = len(gltf.bufferViews)
+                        gltf.bufferViews.append(
+                            pygltflib.BufferView(
+                                buffer=0,
+                                byteOffset=byte_offset,
+                                byteLength=len(raw_vec),
+                                target=pygltflib.ARRAY_BUFFER,
+                            )
+                        )
+                        d_min = [float(x) for x in delta_f32.min(axis=0)]
+                        d_max = [float(x) for x in delta_f32.max(axis=0)]
+                        acc_idx = len(gltf.accessors)
+                        gltf.accessors.append(
+                            pygltflib.Accessor(
+                                bufferView=bv_idx,
+                                componentType=pygltflib.FLOAT,
+                                count=expected_count,
+                                type=pygltflib.VEC3,
+                                min=d_min,
+                                max=d_max,
+                            )
+                        )
                     prim.targets.append(pygltflib.Attributes(POSITION=acc_idx))
                     target_names.append(str(t_name))
 
